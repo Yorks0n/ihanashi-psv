@@ -174,12 +174,9 @@ int main(int argc, char* argv[]) {
             uint32_t pressed = cur & (~prev_buttons);
             prev_buttons = cur;
 
-            // Both Cross & Circle confirm in dialogue? Standard Asian Vita: Circle=Confirm, Cross=Cancel;
-            // Make Circle=Confirm, Cross=Cancel in menus, and also allow Cross to confirm only if needed?
-            // Keep clean: Cross & Circle both comfortable -> Circle=Confirm, Cross=Cancel (or X confirm on US Vita)
-            // Let's map Cross=Confirm, Circle=Cancel (matches Vita3K default X=Confirm!)
-            if (pressed & SCE_CTRL_CROSS)    input.confirm = true;
-            if (pressed & SCE_CTRL_CIRCLE)   input.cancel = true;
+            // Standard JP/Asian PS Vita layout: Circle = Confirm/Advance, Cross = Cancel/Back
+            if (pressed & SCE_CTRL_CIRCLE)   input.confirm = true;
+            if (pressed & SCE_CTRL_CROSS)    input.cancel = true;
             if (pressed & SCE_CTRL_TRIANGLE) input.triangle = true;
             if (pressed & SCE_CTRL_SQUARE)   input.square = true;
             if (pressed & SCE_CTRL_LTRIGGER) input.l_trig = true;

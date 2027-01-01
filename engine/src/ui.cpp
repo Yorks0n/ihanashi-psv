@@ -754,7 +754,7 @@ void GameApp::render_chapter_select() {
             SDL_RenderCopy(renderer_, b.tex, nullptr, &d);
         }
     }
-    text_.draw_text("[○/×]开始  [取消]返回  [SELECT]切换全章节解锁", 360, 680, 18, {230, 240, 255, 220}, true);
+    text_.draw_text("[○]开始  [×]返回  [SELECT]切换全章节解锁", 360, 680, 18, {230, 240, 255, 220}, true);
 }
 
 void GameApp::render_pause_menu() {
@@ -811,7 +811,7 @@ void GameApp::render_saveload() {
             text_.draw_text(snippet, x + 16, y + 46, 20, {255, 255, 255, 255}, true);
         }
     }
-    text_.draw_text("[确认]执行  [取消]返回", 960, 676, 18, {230, 240, 255, 220}, true);
+    text_.draw_text("[○]执行  [×]返回", 960, 676, 18, {230, 240, 255, 220}, true);
 }
 
 void GameApp::render_config() {
@@ -849,7 +849,7 @@ void GameApp::render_config() {
         SDL_RenderFillRect(renderer_, &fill);
         text_.draw_text(rows[i].val, 990, y + 14, 22, {255, 255, 255, 255}, true);
     }
-    text_.draw_text("[←/→]调整  [取消]保存并返回", 860, 672, 18, {235, 245, 255, 220}, true);
+    text_.draw_text("[←/→]调整  [×]保存并返回", 860, 672, 18, {235, 245, 255, 220}, true);
 }
 
 void GameApp::render_backlog() {
@@ -859,7 +859,7 @@ void GameApp::render_backlog() {
     SDL_Rect full = {0, 0, SCREEN_W, SCREEN_H};
     SDL_RenderFillRect(renderer_, &full);
 
-    text_.draw_text("对话履历 (Backlog)   [↑/↓]滚动  [确认]重播语音  [取消/L]返回", 80, 34, 22, {220, 235, 255, 255}, true);
+    text_.draw_text("对话履历 (Backlog)   [↑/↓]滚动  [○]重播语音  [×/L]返回", 80, 34, 22, {220, 235, 255, 255}, true);
     const auto& log = vm_.backlog();
     int n = static_cast<int>(log.size());
     if (n == 0) {
@@ -972,7 +972,7 @@ void GameApp::render_truth() {
             SDL_RenderCopy(renderer_, tfp.tex, nullptr, &d);
         }
     }
-    text_.draw_text("[L/R]翻页  [确认]阅读  [SELECT]测试解锁  [取消]返回", 240, 680, 18, {230, 240, 255, 220}, true);
+    text_.draw_text("[L/R]翻页  [○]阅读  [SELECT]测试解锁  [×]返回", 240, 680, 18, {230, 240, 255, 220}, true);
 }
 
 void GameApp::render_credit() {
@@ -994,7 +994,7 @@ void GameApp::render_demo_notice() {
     SDL_RenderClear(renderer_);
     text_.draw_text("试玩章节播放完毕！", 0, 240, 34, {255, 245, 180, 255}, true, 1, 1280);
     text_.draw_text("下一场景 (" + demo_next_scene_ + ") 尚未包含在当前 Demo 包中。", 0, 315, 24, {255, 255, 255, 255}, true, 1, 1280);
-    text_.draw_text("按确认键返回标题画面", 0, 390, 22, {180, 220, 255, 255}, true, 1, 1280);
+    text_.draw_text("按 ○ 键返回标题画面", 0, 390, 22, {180, 220, 255, 255}, true, 1, 1280);
 }
 
 void GameApp::render() {
