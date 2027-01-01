@@ -1,7 +1,9 @@
 #include "assets.hpp"
 #include "common.hpp"
+#include "pak.hpp"
 #include <SDL_image.h>
 #include <cstdio>
+#include <vector>
 
 namespace ihanashi {
 
@@ -12,7 +14,8 @@ AssetManager::~AssetManager() {
 bool AssetManager::init(SDL_Renderer* renderer) {
     renderer_ = renderer;
     minijson::Value meta;
-    if (minijson::parse_file(asset_path("media_meta.json"), meta)) {
+    std::string meta_txt;
+    if (read_asset_text("media_meta.json", meta_txt) && minijson::parse_string(std::move(meta_txt), meta)) {
         const auto& imgs = meta.get("images");
         if (imgs.is_object()) {
             for (const auto& kv : imgs.o) {
@@ -80,10 +83,20 @@ TexInfo AssetManager::get_texture(const std::string& rel_path) {
         return it->second->info;
     }
 
-    std::string full = asset_path(rel_path);
-    SDL_Surface* surf = IMG_Load(full.c_str());
+    SDL_Surface* surf = nullptr;
+    if (global_pak().is_open()) {
+        std::vector<uint8_t> buf;
+        if (global_pak().read_bytes(rel_path, buf) && !buf.empty()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(buf.data(), static_cast<int>(buf.size()));
+            if (rw) surf = IMG_Load_RW(rw, 1);
+        }
+    }
     if (!surf) {
-        std::printf("[Asset] IMG_Load failed: %s (%s)\n", full.c_str(), IMG_GetError());
+        std::string full = asset_path(rel_path);
+        surf = IMG_Load(full.c_str());
+    }
+    if (!surf) {
+        std::printf("[Asset] IMG_Load failed: %s (%s)\n", rel_path.c_str(), IMG_GetError());
         return {};
     }
 
@@ -95,7 +108,7 @@ TexInfo AssetManager::get_texture(const std::string& rel_path) {
     SDL_FreeSurface(surf);
 
     if (!tex) {
-        std::printf("[Asset] CreateTexture failed: %s (%s)\n", full.c_str(), SDL_GetError());
+        std::printf("[Asset] CreateTexture failed: %s (%s)\n", rel_path.c_str(), SDL_GetError());
         return {};
     }
 

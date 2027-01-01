@@ -7,6 +7,7 @@
 #include "assets.hpp"
 #include "audio.hpp"
 #include "common.hpp"
+#include "pak.hpp"
 #include "text.hpp"
 #include "ui.hpp"
 #include "video.hpp"
@@ -64,6 +65,9 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+
+    // Open packed assets archive if present (falls back cleanly to loose files if absent)
+    global_pak().open(asset_path("assets.pak"));
 
     AssetManager assets;
     assets.init(renderer);
@@ -261,6 +265,7 @@ int main(int argc, char* argv[]) {
     text.shutdown();
     audio.shutdown();
     assets.shutdown();
+    global_pak().close();
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     IMG_Quit();

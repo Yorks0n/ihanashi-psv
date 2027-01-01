@@ -1,4 +1,5 @@
 #include "vm.hpp"
+#include "pak.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -84,7 +85,10 @@ ScriptVM::ScriptVM(SDL_Renderer* renderer, AssetManager& assets, AudioManager& a
     : renderer_(renderer), assets_(assets), audio_(audio), text_(text), video_(video), persist_(persist) {}
 
 bool ScriptVM::init() {
-    minijson::parse_file(asset_path("script/chars.json"), chars_meta_);
+    std::string txt;
+    if (read_asset_text("script/chars.json", txt)) {
+        minijson::parse_string(std::move(txt), chars_meta_);
+    }
     return true;
 }
 
@@ -137,12 +141,14 @@ void ScriptVM::reset_state() {
 }
 
 bool ScriptVM::load_scene_json(const std::string& scene_id) {
-    std::string path = asset_path("script/scenes/" + scene_id + ".json");
+    std::string rel = "script/scenes/" + scene_id + ".json";
+    std::string txt;
     minijson::Value doc;
-    if (!minijson::parse_file(path, doc)) {
-        std::printf("[VM] Scene not found: %s\n", path.c_str());
+    if (!read_asset_text(rel, txt) || !minijson::parse_string(std::move(txt), doc)) {
+        std::printf("[VM] Scene not found: %s\n", rel.c_str());
         return false;
     }
+    std::printf("[VM] Loaded scene: %s\n", scene_id.c_str());
     scene_id_ = scene_id;
     scene_doc_ = std::move(doc);
     labels_.clear();

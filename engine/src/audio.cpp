@@ -1,6 +1,8 @@
 #include "audio.hpp"
+#include "pak.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 namespace ihanashi {
 
@@ -71,10 +73,16 @@ void AudioManager::play_bgm(const std::string& rel_path, bool loop, int fade_ms,
         return;
     }
     stop_bgm();
-    std::string full = asset_path(rel_path);
-    bgm_ = Mix_LoadMUS(full.c_str());
+    SDL_RWops* rw = global_pak().open_rw(rel_path);
+    if (rw) {
+        bgm_ = Mix_LoadMUS_RW(rw, 1);
+    }
     if (!bgm_) {
-        std::printf("[Audio] Mix_LoadMUS failed: %s (%s)\n", full.c_str(), Mix_GetError());
+        std::string full = asset_path(rel_path);
+        bgm_ = Mix_LoadMUS(full.c_str());
+    }
+    if (!bgm_) {
+        std::printf("[Audio] Mix_LoadMUS failed: %s (%s)\n", rel_path.c_str(), Mix_GetError());
         return;
     }
     current_bgm_ = rel_path;
@@ -119,10 +127,20 @@ Mix_Chunk* AudioManager::get_chunk(const std::string& rel_path) {
         chunk_lru_.splice(chunk_lru_.begin(), chunk_lru_, it->second);
         return it->second->chunk;
     }
-    std::string full = asset_path(rel_path);
-    Mix_Chunk* chunk = Mix_LoadWAV(full.c_str());
+    Mix_Chunk* chunk = nullptr;
+    if (global_pak().is_open()) {
+        std::vector<uint8_t> buf;
+        if (global_pak().read_bytes(rel_path, buf) && !buf.empty()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(buf.data(), static_cast<int>(buf.size()));
+            if (rw) chunk = Mix_LoadWAV_RW(rw, 1);
+        }
+    }
     if (!chunk) {
-        std::printf("[Audio] Mix_LoadWAV failed: %s (%s)\n", full.c_str(), Mix_GetError());
+        std::string full = asset_path(rel_path);
+        chunk = Mix_LoadWAV(full.c_str());
+    }
+    if (!chunk) {
+        std::printf("[Audio] Mix_LoadWAV failed: %s (%s)\n", rel_path.c_str(), Mix_GetError());
         return nullptr;
     }
     while (chunk_lru_.size() >= MAX_CHUNKS) {
@@ -168,10 +186,19 @@ void AudioManager::play_voice(const std::string& rel_path, int buf) {
         Mix_FreeChunk(active_voice_);
         active_voice_ = nullptr;
     }
-    std::string full = asset_path(rel_path);
-    active_voice_ = Mix_LoadWAV(full.c_str());
+    if (global_pak().is_open()) {
+        std::vector<uint8_t> buf;
+        if (global_pak().read_bytes(rel_path, buf) && !buf.empty()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(buf.data(), static_cast<int>(buf.size()));
+            if (rw) active_voice_ = Mix_LoadWAV_RW(rw, 1);
+        }
+    }
     if (!active_voice_) {
-        std::printf("[Audio] Voice load failed: %s\n", full.c_str());
+        std::string full = asset_path(rel_path);
+        active_voice_ = Mix_LoadWAV(full.c_str());
+    }
+    if (!active_voice_) {
+        std::printf("[Audio] Voice load failed: %s\n", rel_path.c_str());
         return;
     }
     Mix_Volume(ch, to_sdl_vol(settings_.voice_vol));

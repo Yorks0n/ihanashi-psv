@@ -39,7 +39,11 @@ ENGINE_ERR_RE = re.compile(
     r"\|C\||CRITICAL|SIGSEGV|Segmentation fault|Abort trap)",
     re.IGNORECASE,
 )
-SCENE_OPEN_RE = re.compile(r"app0:/assets/script/scenes/([A-Za-z0-9_]+)\.json")
+SCENE_OPEN_RE = re.compile(
+    r"(?:app0:/assets/script/scenes/([A-Za-z0-9_]+)\.json|"
+    r"\[VM\] Loaded scene: ([A-Za-z0-9_]+)|"
+    r"shot_\d+_([A-Za-z0-9_]+)\.bmp)"
+)
 
 
 def chunk_list(items: list[str], size: int) -> list[list[str]]:
@@ -161,7 +165,7 @@ def run_batch(
 
     # Parse Vita3K log
     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    opened_scenes = sorted(set(SCENE_OPEN_RE.findall(log_text)))
+    opened_scenes = sorted({m[0] or m[1] or m[2] for m in SCENE_OPEN_RE.findall(log_text)})
     missing_opens = [s for s in scenes if s not in opened_scenes]
     engine_errors = []
     for line in log_text.splitlines():

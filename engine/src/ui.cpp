@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "pak.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +28,8 @@ bool GameApp::init() {
 
     // Load CG list
     minijson::Value cg_doc;
-    if (minijson::parse_file(asset_path("script/cg_list.json"), cg_doc) && cg_doc.is_array()) {
+    std::string cg_txt;
+    if (read_asset_text("script/cg_list.json", cg_txt) && minijson::parse_string(std::move(cg_txt), cg_doc) && cg_doc.is_array()) {
         for (const auto& c : cg_doc.a) {
             CGItem item;
             item.id = c.str("id");
@@ -47,7 +49,8 @@ bool GameApp::init() {
 
     // Load Truth list
     minijson::Value tr_doc;
-    if (minijson::parse_file(asset_path("script/truth_list.json"), tr_doc) && tr_doc.is_object()) {
+    std::string tr_txt;
+    if (read_asset_text("script/truth_list.json", tr_txt) && minijson::parse_string(std::move(tr_txt), tr_doc) && tr_doc.is_object()) {
         const auto& arr = tr_doc.get("items");
         if (arr.is_array()) {
             for (const auto& t : arr.a) {

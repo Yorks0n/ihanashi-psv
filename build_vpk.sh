@@ -56,13 +56,22 @@ else
   python3 "$ROOT/tools/05_stage_demo_assets.py"
 fi
 
-echo "==> [5/6] Generating PS Vita LiveArea assets..."
+echo "==> [5/7] Generating PS Vita LiveArea assets..."
 python3 "$ROOT/tools/04_make_livearea.py"
 
-echo "==> [6/6] Building native PS Vita VPK with VitaSDK..."
+echo "==> [6/7] Packing loose assets into single assets.pak archive..."
+PAK_STAGE="$ROOT/work/pak_stage_${MODE}"
+python3 "$ROOT/tools/07_pack_pak.py" --src "$STAGE_DIR" --stage "$PAK_STAGE"
+
+echo "==> [7/7] Compiling native PS Vita binary and packing ZIP_STORED VPK..."
 export PATH="$VITASDK/bin:$PATH"
-cmake -S "$ROOT/engine" -B "$BUILD_DIR" -G Ninja -DASSET_STAGE_DIR="$STAGE_DIR"
-cmake --build "$BUILD_DIR"
+cmake -S "$ROOT/engine" -B "$BUILD_DIR" -G Ninja -DASSET_STAGE_DIR="$PAK_STAGE"
+cmake --build "$BUILD_DIR" --target eboot.bin "${BUILD_DIR##*/}" 2>/dev/null || cmake --build "$BUILD_DIR" --target eboot.bin
+# Generate param.sfo via vita-mksfoex if not yet created by CMake
+if [[ ! -f "$BUILD_DIR/ihanashi_psv.vpk_param.sfo" && ! -f "$BUILD_DIR/param.sfo" ]]; then
+  vita-mksfoex -s TITLE_ID=IHAN00001 -d PARENTAL_LEVEL=1 -d ATTRIBUTE2=12 -s APP_VER=01.00 "传述之魔女" "$BUILD_DIR/param.sfo"
+fi
+python3 "$ROOT/tools/07_pack_pak.py" --src "$STAGE_DIR" --stage "$PAK_STAGE" --build-vpk --build-dir "$BUILD_DIR" --out-vpk "$BUILD_DIR/ihanashi_psv.vpk"
 
 echo ""
-echo "DONE! Built PS Vita package: $BUILD_DIR/ihanashi_psv.vpk"
+echo "DONE! Built ultra-fast-install PS Vita package: $BUILD_DIR/ihanashi_psv.vpk"

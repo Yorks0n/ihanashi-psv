@@ -282,12 +282,7 @@ private:
     }
 };
 
-inline bool parse_file(const std::string& path, Value& out) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) return false;
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    std::string content = oss.str();
+inline bool parse_string(std::string content, Value& out) {
     // Strip UTF-8 BOM if present
     if (content.size() >= 3 &&
         static_cast<unsigned char>(content[0]) == 0xEF &&
@@ -297,6 +292,14 @@ inline bool parse_file(const std::string& path, Value& out) {
     }
     Parser p(content);
     return p.parse(out);
+}
+
+inline bool parse_file(const std::string& path, Value& out) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return false;
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return parse_string(oss.str(), out);
 }
 
 inline void dump_string(const std::string& s, std::ostringstream& oss) {

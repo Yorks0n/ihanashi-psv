@@ -19,6 +19,7 @@ set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1 -d ATTRIBUTE2=
 
 add_executable(${PROJECT_NAME}
   src/main.cpp
+  src/pak.cpp
   src/assets.cpp
   src/audio.cpp
   src/text.cpp

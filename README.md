@@ -19,13 +19,14 @@ flowchart LR
     B --> C["02_process_media.py<br/>960×544 缩放 / ≤2048px<br/>离线滤镜预烘焙 / OGG & 544p H.264"]
     B --> D["03_compile_script.py<br/>159 场景 .ks → IR JSON<br/>宏展开 + 零 JS 依赖编译"]
     B --> E["04_make_livearea.py<br/>生成 8-bit PNG LiveArea"]
-    C & D --> F["06_verify_all.py<br/>全量断链/尺寸/编码审计"]
-    F & E --> G["VitaSDK CMake + Ninja<br/>C++17 原生引擎 → ihanashi_psv.vpk (~372 MB)"]
+    C & D --> F["06_verify_all.py & 07_pack_pak.py<br/>静态审计 + 合并为单文件 assets.pak"]
+    F & E --> G["VitaSDK CMake + ZIP_STORED<br/>仅 11 个文件 → ihanashi_psv.vpk (~381 MB)"]
 ```
 
 ### 核心高还原特性
 * **分辨率与纹理安全**：`1280×720` → PSV 原生 `960×544`（0.75x 等比映射），自动处理 4 张超 `2048px` 大图（含洞穴竖向长图 `doukutsu_fukinuke.jpg` 与特大立绘），彻底避免显存上限崩溃。
 * **零开销滤镜还原**：离线扫描全部脚本 `@filter` 组合，自动预烘焙 86 个静态滤镜变体（高斯模糊、灰度、怀旧、反色），PSV 端零 Shader 开销瞬间切换。
+* **单文件归档与实机极速安装（`assets.pak` + `ZIP_STORED`）**：将 5,186 个零碎图片、语音、音频与剧本合并为 1 个 4 字节对齐无压缩索引归档 `assets.pak`（仅保留字体与 2 个硬解 MP4 为独立文件），全 `.vpk` 共 **11 个文件**并以 `ZIP_STORED`（0 压缩）封装。引擎通过线程安全 `PakArchive` + 独立 `SDL_RWops` 子流实时读取，彻底解决 PSV 实机 VitaShell 安装小文件慢的问题，同时显著提升实机加载速度。
 * **全媒体瘦身与硬解**：总资源从 `1366 MB` 压至 `~352 MB`（全部 4,154 条音轨统一为 44.1 kHz OGG Vorbis；2 个 1080p 高码率 MP4 转为 PSV `SceAvPlayer` 硬件解码 960×544 H.264 Main L3.1 + 48 kHz AAC；WebM 闪光特效转为轻量叠加序列帧）。
 * **完整引擎特性（`engine/src/`）**：
   * **演出**：背景交叉淡入/左右划入/`bg_mask` 遮罩过渡、5 层立绘自动排布与表情切换、前景图层与 `anim` 插值动画、`camera` 平移/缩放缓动（严格对齐 `kag.tag_camera.js` 坐标系）、`layermode` 混合叠层、震屏 `quake`/`loop_quake`、视角切换过场 `view_change`。
@@ -45,12 +46,14 @@ ihanashi-psv/
 │   ├── 03_compile_script.py      # TyranoScript (.ks) -> 高还原 IR JSON 编译器
 │   ├── 04_make_livearea.py       # 生成 PSV 8-bit 索引 PNG LiveArea 气泡资源
 │   ├── 05_stage_demo_assets.py   # 裁剪轻量试玩版资产（仅打包 Demo 章节）
-│   └── 06_verify_all.py          # 全量 159 场景静态完整性与断链审计
+│   ├── 06_verify_all.py          # 全量 159 场景静态完整性与断链审计
+│   └── 07_pack_pak.py            # 合并零碎资源为 assets.pak 并输出 ZIP_STORED 极速 VPK
 ├── engine/                       # PS Vita 原生 C++17 引擎 (VitaSDK + SDL2)
 │   ├── CMakeLists.txt            # VitaSDK 交叉编译与 VPK 打包配置
 │   ├── sce_sys/livearea/contents/template.xml
 │   └── src/
 │       ├── main.cpp              # 60fps 主循环、PSV 手柄/触屏输入、可选 autotest 截屏钩子
+│       ├── pak.{hpp,cpp}         # 单文件 assets.pak 索引读取与线程安全 SDL_RWops 子流
 │       ├── common.hpp            # 逻辑/屏幕坐标映射与通用定义
 │       ├── json.hpp              # 零依赖 C++17 JSON 解析与序列化
 │       ├── assets.{hpp,cpp}      # LRU 纹理缓存池（控显存防 OOM）与滤镜解析
