@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #ifdef __vita__
@@ -24,12 +25,63 @@ inline int sy(float ly) { return static_cast<int>(std::lround(ly * SCALE_Y)); }
 inline int sw(float lw) { return std::max(1, static_cast<int>(std::lround(lw * SCALE_X))); }
 inline int sh(float lh) { return std::max(1, static_cast<int>(std::lround(lh * SCALE_Y))); }
 
-inline std::string asset_path(const std::string& rel) {
+inline bool file_exists(const std::string& path) {
 #ifdef __vita__
-    return "app0:/assets/" + rel;
+    SceIoStat st;
+    return sceIoGetstat(path.c_str(), &st) >= 0;
 #else
-    return "assets/" + rel;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
 #endif
+}
+
+inline std::string& mutable_asset_root() {
+    static std::string root =
+#ifdef __vita__
+        "app0:/assets/";
+#else
+        "assets/";
+#endif
+    return root;
+}
+
+// Auto-detect external data folder (ux0:data/IHAN00001/assets/) before bundled app0:/assets/
+// so slim engine-only VPKs can be updated independently without re-transferring 380MB of assets.
+inline void init_asset_root() {
+#ifdef __vita__
+    static const char* kCandidates[3] = {
+        "ux0:data/IHAN00001/assets/",
+        "ux0:data/IHAN00001/",
+        "app0:/assets/",
+    };
+    for (const char* cand : kCandidates) {
+        std::string base(cand);
+        if (file_exists(base + "assets.pak") || file_exists(base + "script/chars.json")) {
+            mutable_asset_root() = base;
+            return;
+        }
+    }
+    mutable_asset_root() = "ux0:data/IHAN00001/assets/";
+#else
+    mutable_asset_root() = "assets/";
+#endif
+}
+
+inline const std::string& asset_root() {
+    return mutable_asset_root();
+}
+
+inline std::string asset_path(const std::string& rel) {
+    std::string primary = mutable_asset_root() + rel;
+#ifdef __vita__
+    if (mutable_asset_root() != "app0:/assets/" && !file_exists(primary)) {
+        std::string fallback = "app0:/assets/" + rel;
+        if (file_exists(fallback)) return fallback;
+    }
+#endif
+    return primary;
 }
 
 inline std::string save_dir() {

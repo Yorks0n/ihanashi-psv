@@ -71,7 +71,17 @@ cmake --build "$BUILD_DIR" --target eboot.bin "${BUILD_DIR##*/}" 2>/dev/null || 
 if [[ ! -f "$BUILD_DIR/ihanashi_psv.vpk_param.sfo" && ! -f "$BUILD_DIR/param.sfo" ]]; then
   vita-mksfoex -s TITLE_ID=IHAN00001 -d PARENTAL_LEVEL=1 -d ATTRIBUTE2=12 -s APP_VER=01.00 "传述之魔女" "$BUILD_DIR/param.sfo"
 fi
-python3 "$ROOT/tools/07_pack_pak.py" --src "$STAGE_DIR" --stage "$PAK_STAGE" --build-vpk --build-dir "$BUILD_DIR" --out-vpk "$BUILD_DIR/ihanashi_psv.vpk"
+python3 "$ROOT/tools/07_pack_pak.py" \
+  --src "$STAGE_DIR" \
+  --stage "$PAK_STAGE" \
+  --skip-pak \
+  --build-dir "$BUILD_DIR" \
+  --slim-vpk --out-slim-vpk "$BUILD_DIR/ihanashi_psv_engine.vpk" \
+  --data-zip --out-data-zip "$BUILD_DIR/ihanashi_psv_data.zip" \
+  --build-vpk --out-vpk "$BUILD_DIR/ihanashi_psv.vpk"
 
 echo ""
-echo "DONE! Built ultra-fast-install PS Vita package: $BUILD_DIR/ihanashi_psv.vpk"
+echo "DONE! Outputs:"
+echo "  1) Slim engine-only VPK (GitHub Releases, ~3 MB): $BUILD_DIR/ihanashi_psv_engine.vpk"
+echo "  2) External data pack (extract to ux0:data/IHAN00001/): $BUILD_DIR/ihanashi_psv_data.zip"
+echo "  3) All-in-one bundled VPK: $BUILD_DIR/ihanashi_psv.vpk"

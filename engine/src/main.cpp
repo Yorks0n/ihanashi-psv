@@ -66,8 +66,31 @@ int main(int argc, char* argv[]) {
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
 
+    // Detect external data pack (ux0:data/IHAN00001/assets/) or bundled app0:/assets/
+    init_asset_root();
+    std::printf("[Main] Asset root: %s\n", asset_root().c_str());
+
     // Open packed assets archive if present (falls back cleanly to loose files if absent)
-    global_pak().open(asset_path("assets.pak"));
+    bool pak_ok = global_pak().open(asset_path("assets.pak"));
+    if (!pak_ok && !file_exists(asset_path("script/chars.json"))) {
+        std::printf("[Main] ERROR: Game assets not found under %s or app0:/assets/\n", asset_root().c_str());
+        SDL_ShowSimpleMessageBox(
+            SDL_MESSAGEBOX_ERROR,
+            "Missing Game Data",
+            "Game assets were not found.\n\n"
+            "Please copy the data pack (assets.pak, font/game.ttc, video/*.mp4) to:\n"
+            "ux0:data/IHAN00001/assets/",
+            window
+        );
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        IMG_Quit();
+        SDL_Quit();
+#ifdef __vita__
+        sceKernelExitProcess(1);
+#endif
+        return 1;
+    }
 
     AssetManager assets;
     assets.init(renderer);

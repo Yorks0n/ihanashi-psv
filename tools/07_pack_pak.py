@@ -131,8 +131,11 @@ def build_pak(src_dir: Path, stage_dir: Path) -> dict:
     }
 
 
-def pack_stored_vpk(build_dir: Path, stage_dir: Path, out_vpk: Path):
-    """Create a standard PS Vita VPK using ZIP_STORED (no Deflate overhead on VitaShell)."""
+def pack_stored_vpk(build_dir: Path, stage_dir: Path | None, out_vpk: Path, include_assets: bool = True):
+    """Create a standard PS Vita VPK using ZIP_STORED (no Deflate overhead on VitaShell).
+    When include_assets=False, creates a slim ~3MB engine-only VPK suitable for GitHub Releases
+    (expects external data pack in ux0:data/IHAN00001/assets/).
+    """
     t0 = time.time()
     eboot = build_dir / "eboot.bin"
     sfo = build_dir / "param.sfo"
@@ -150,16 +153,23 @@ def pack_stored_vpk(build_dir: Path, stage_dir: Path, out_vpk: Path):
     file_pairs: list[tuple[Path, str]] = [
         (eboot, "eboot.bin"),
         (sfo, "sce_sys/param.sfo"),
-        (sce_sys / "icon0.png", "sce_sys/icon0.png"),
-        (sce_sys / "pic0.png", "sce_sys/pic0.png"),
-        (sce_sys / "livearea/contents/bg.png", "sce_sys/livearea/contents/bg.png"),
-        (sce_sys / "livearea/contents/startup.png", "sce_sys/livearea/contents/startup.png"),
-        (sce_sys / "livearea/contents/template.xml", "sce_sys/livearea/contents/template.xml"),
     ]
-    for p in sorted(stage_dir.rglob("*")):
-        if p.is_file():
-            arc = "assets/" + p.relative_to(stage_dir).as_posix()
-            file_pairs.append((p, arc))
+    for rel_sys in (
+        "icon0.png",
+        "pic0.png",
+        "livearea/contents/bg.png",
+        "livearea/contents/startup.png",
+        "livearea/contents/template.xml",
+    ):
+        p = sce_sys / rel_sys
+        if p.exists():
+            file_pairs.append((p, f"sce_sys/{rel_sys}"))
+
+    if include_assets and stage_dir is not None and stage_dir.exists():
+        for p in sorted(stage_dir.rglob("*")):
+            if p.is_file():
+                arc = "assets/" + p.relative_to(stage_dir).as_posix()
+                file_pairs.append((p, arc))
 
     out_vpk.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_vpk, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -167,21 +177,50 @@ def pack_stored_vpk(build_dir: Path, stage_dir: Path, out_vpk: Path):
             zf.write(src, arcname=arc)
 
     vpk_mb = out_vpk.stat().st_size / (1024 * 1024)
-    print(f"Packed ZIP_STORED VPK: {out_vpk} ({vpk_mb:.2f} MB, {len(file_pairs)} total files, {time.time() - t0:.2f}s)")
+    kind = "all-in-one VPK" if include_assets else "slim engine-only VPK"
+    print(f"Packed ZIP_STORED {kind}: {out_vpk} ({vpk_mb:.2f} MB, {len(file_pairs)} total files, {time.time() - t0:.2f}s)")
+
+
+def pack_data_zip(stage_dir: Path, out_zip: Path):
+    """Pack external data files (assets.pak + font + mp4s) as ZIP_STORED with root 'assets/'
+    so extracting into ux0:data/IHAN00001/ places everything at ux0:data/IHAN00001/assets/.
+    """
+    t0 = time.time()
+    file_pairs: list[tuple[Path, str]] = []
+    for p in sorted(stage_dir.rglob("*")):
+        if p.is_file():
+            arc = "assets/" + p.relative_to(stage_dir).as_posix()
+            file_pairs.append((p, arc))
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+        for src, arc in file_pairs:
+            zf.write(src, arcname=arc)
+    mb = out_zip.stat().st_size / (1024 * 1024)
+    print(f"Packed external data pack: {out_zip} ({mb:.2f} MB, {len(file_pairs)} files, {time.time() - t0:.2f}s)")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Pack build_assets into single assets.pak and optional ZIP_STORED VPK")
+    parser = argparse.ArgumentParser(description="Pack build_assets into assets.pak and optional bundled/slim VPKs")
     parser.add_argument("--src", type=Path, default=BUILD_ASSETS, help="Source processed assets directory")
     parser.add_argument("--stage", type=Path, default=PAK_STAGE, help="Output staged pak directory")
-    parser.add_argument("--build-vpk", action="store_true", help="Also pack ZIP_STORED VPK from build_dir")
+    parser.add_argument("--skip-pak", action="store_true", help="Skip rebuilding assets.pak (use existing stage)")
+    parser.add_argument("--build-vpk", action="store_true", help="Pack all-in-one bundled VPK (engine + assets)")
+    parser.add_argument("--slim-vpk", action="store_true", help="Pack slim engine-only VPK (~3MB, for GitHub Releases)")
+    parser.add_argument("--data-zip", action="store_true", help="Pack external data ZIP (extract to ux0:data/IHAN00001/)")
     parser.add_argument("--build-dir", type=Path, default=PROJECT_DIR / "build_full", help="CMake build dir with eboot.bin")
-    parser.add_argument("--out-vpk", type=Path, default=PROJECT_DIR / "build_full/ihanashi_psv.vpk", help="Output VPK path")
+    parser.add_argument("--out-vpk", type=Path, default=PROJECT_DIR / "build_full/ihanashi_psv.vpk", help="Output bundled VPK path")
+    parser.add_argument("--out-slim-vpk", type=Path, default=PROJECT_DIR / "build_full/ihanashi_psv_engine.vpk", help="Output slim engine VPK path")
+    parser.add_argument("--out-data-zip", type=Path, default=PROJECT_DIR / "build_full/ihanashi_psv_data.zip", help="Output external data ZIP path")
     args = parser.parse_args()
 
-    build_pak(args.src, args.stage)
+    if not args.skip_pak:
+        build_pak(args.src, args.stage)
+    if args.slim_vpk:
+        pack_stored_vpk(args.build_dir, None, args.out_slim_vpk, include_assets=False)
+    if args.data_zip:
+        pack_data_zip(args.stage, args.out_data_zip)
     if args.build_vpk:
-        pack_stored_vpk(args.build_dir, args.stage, args.out_vpk)
+        pack_stored_vpk(args.build_dir, args.stage, args.out_vpk, include_assets=True)
 
 
 if __name__ == "__main__":

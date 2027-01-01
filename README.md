@@ -20,13 +20,17 @@ flowchart LR
     B --> D["03_compile_script.py<br/>159 场景 .ks → IR JSON<br/>宏展开 + 零 JS 依赖编译"]
     B --> E["04_make_livearea.py<br/>生成 8-bit PNG LiveArea"]
     C & D --> F["06_verify_all.py & 07_pack_pak.py<br/>静态审计 + 合并为单文件 assets.pak"]
-    F & E --> G["VitaSDK CMake + ZIP_STORED<br/>仅 11 个文件 → ihanashi_psv.vpk (~381 MB)"]
+    F & E --> G["分离分发：<br/>ihanashi_psv_engine.vpk (~3 MB)<br/>+ ux0:data/IHAN00001/assets/ (~378 MB)"]
 ```
 
-### 核心高还原特性
+### 核心高还原与实机性能优化特性
 * **分辨率与纹理安全**：`1280×720` → PSV 原生 `960×544`（0.75x 等比映射），自动处理 4 张超 `2048px` 大图（含洞穴竖向长图 `doukutsu_fukinuke.jpg` 与特大立绘），彻底避免显存上限崩溃。
 * **零开销滤镜还原**：离线扫描全部脚本 `@filter` 组合，自动预烘焙 86 个静态滤镜变体（高斯模糊、灰度、怀旧、反色），PSV 端零 Shader 开销瞬间切换。
-* **单文件归档与实机极速安装（`assets.pak` + `ZIP_STORED`）**：将 5,186 个零碎图片、语音、音频与剧本合并为 1 个 4 字节对齐无压缩索引归档 `assets.pak`（仅保留字体与 2 个硬解 MP4 为独立文件），全 `.vpk` 共 **11 个文件**并以 `ZIP_STORED`（0 压缩）封装。引擎通过线程安全 `PakArchive` + 独立 `SDL_RWops` 子流实时读取，彻底解决 PSV 实机 VitaShell 安装小文件慢的问题，同时显著提升实机加载速度。
+* **单文件归档 + 引擎与资源分离分发**：将 5,186 个零碎图片、语音、音频与剧本合并为 1 个 4 字节对齐无压缩索引归档 `assets.pak`（仅保留 `font/game.ttc` 与 2 个硬解 MP4 为独立文件）。支持 **~3 MB 纯引擎 VPK + 外置 `ux0:data/IHAN00001/assets/` 数据包** 分离分发，同时向下兼容传统一体式 VPK。
+* **PSV 实机零卡顿切句优化**：
+  * **无锁双后台 SDL2 预读线程**：脚本 VM 自动前瞻后续对话指令，在后台线程（独立 `FILE*` + 64KB 缓冲）提前解码接下来的语音 OGG 与背景/立绘图片；空闲帧自动预上传 VRAM 与预烘焙下句文字纹理，按 `○` 切句与快速连按均零主线程阻塞。
+  * **字库常驻内存与 `O(1)` 排版**：启动时一次性将 22MB 中日字库读入内存（零闪存随机读），配合单字符宽度缓存与显存裁剪打字机，60fps 丝滑渲染。
+  * **高还原平滑转场**：将灰度遮罩（`sun.jpg` 等）转为硬件可平滑淡出的 Alpha 混合贴图，完整还原两阶段 `bg_mask`（`[bmb]`/`[bmw]`）与 `layermode` 混合，杜绝黑影闪现与跨场景 1 帧空档。
 * **全媒体瘦身与硬解**：总资源从 `1366 MB` 压至 `~352 MB`（全部 4,154 条音轨统一为 44.1 kHz OGG Vorbis；2 个 1080p 高码率 MP4 转为 PSV `SceAvPlayer` 硬件解码 960×544 H.264 Main L3.1 + 48 kHz AAC；WebM 闪光特效转为轻量叠加序列帧）。
 * **完整引擎特性（`engine/src/`）**：
   * **演出**：背景交叉淡入/左右划入/`bg_mask` 遮罩过渡、5 层立绘自动排布与表情切换、前景图层与 `anim` 插值动画、`camera` 平移/缩放缓动（严格对齐 `kag.tag_camera.js` 坐标系）、`layermode` 混合叠层、震屏 `quake`/`loop_quake`、视角切换过场 `view_change`。
@@ -88,16 +92,55 @@ ihanashi-psv/
 ### 2. 一键构建完整版或 Demo `.vpk`
 
 ```bash
-# 完整版（全 159 场景，产出 build_full/ihanashi_psv.vpk，约 372 MB）
+# 完整版（全 159 场景，同时产出分离式引擎 VPK、独立数据包与一体包）
 ./build_vpk.sh \
   --asar "/path/to/イハナシの魔女/resources/app.asar" \
   --font "/path/to/your-cjk-font.ttc"
 
-# 轻量试玩版（仅序章+第一章，产出 build_demo/ihanashi_psv.vpk，约 64 MB）
+# 轻量试玩版（仅序章+第一章，产出 build_demo/）
 ./build_vpk.sh \
   --asar "/path/to/イハナシの魔女/resources/app.asar" \
   --font "/path/to/your-cjk-font.ttc" \
   --demo
+```
+
+### 3. PSV 实机 / Vita3K 安装与版本更新说明（推荐分离模式）
+
+引擎启动时按以下优先级自动查找游戏资源（且支持单文件级自动回退）：
+1. `ux0:data/IHAN00001/assets/`（外置独立数据包，**推荐**）
+2. `ux0:data/IHAN00001/`（兼容直接放置在数据根目录）
+3. `app0:/assets/`（向下兼容传统一体式 VPK）
+
+#### 首次安装（分离模式：3 MB 引擎 VPK + 外置数据包）
+1. **安装引擎本体**：将 `ihanashi_psv_engine.vpk`（仅 ~3 MB，可从 GitHub Releases 下载或本地构建）传到 PSV，通过 **VitaShell** 安装（耗时约 1 秒）。
+2. **拷贝数据包（仅需一次）**：使用自己的正版 Steam `app.asar` 运行构建脚本生成 `ihanashi_psv_data.zip`（约 378 MB），将其解压到 PSV 的 `ux0:data/IHAN00001/`，确认目录结构如下：
+   ```text
+   ux0:data/IHAN00001/
+   ├── assets/
+   │   ├── assets.pak              # 5,186 个图片/语音/BGM/剧本单文件归档 (~269 MB)
+   │   ├── font/
+   │   │   └── game.ttc            # 中日字库（可随时自行替换为喜欢的 TTF/TTC 字体）
+   │   └── video/
+   │       ├── end_jp_FIX2.mp4     # 544p 硬件解码片尾视频
+   │       └── rap_jp_FIX.mp4      # 544p 硬件解码插曲视频
+   ├── system.json                 # 自动生成：系统设置、CG/TRUTH 解锁进度
+   └── save_00.json ~ save_49.json # 自动生成：50 格游戏存档
+   ```
+3. 返回 PSV 主界面点击《传述之魔女》气泡即可开始游玩。若未放置数据包就启动，引擎会弹出友好提示窗口说明目标路径。
+
+#### 后续版本更新（存档与数据包 100% 保留）
+* **已是分离模式用户**：下载新版 **3 MB** `ihanashi_psv_engine.vpk`，在 VitaShell 中直接覆盖安装即可（约 1 秒，**不会影响 `ux0:data/IHAN00001/` 中的存档和外置数据包**）。
+* **从旧版一体式 VPK 升级**：
+  * **方法 A（推荐转为分离模式）**：先将 `ux0:app/IHAN00001/assets/` 整个文件夹移动（或拷贝）到 `ux0:data/IHAN00001/assets/`，之后直接安装新版 3 MB `ihanashi_psv_engine.vpk` 覆盖旧版即可。
+  * **方法 B（仅替换可执行文件）**：在 VitaShell 中直接用新版 `eboot.bin` 覆盖 `ux0:app/IHAN00001/eboot.bin`。
+  * **方法 C（一体式全量覆盖）**：直接用新版 `ihanashi_psv.vpk`（~381 MB）覆盖安装。
+
+#### 开发者快速出包（仅改了引擎 C++ 代码时）
+无需重新打包资源，重新编译 `eboot.bin` 后执行以下命令即可在 **0.1 秒**内产出新的 3 MB Release 包：
+```bash
+cmake --build build_full --target eboot.bin
+python3 tools/07_pack_pak.py --skip-pak --slim-vpk --build-dir build_full
+# 输出：build_full/ihanashi_psv_engine.vpk (~3.17 MB)
 ```
 
 > 也可按需分步单独运行 `tools/01_extract_clean.py` → `02_process_media.py` → `03_compile_script.py --mode <demo|akari|tsumugi|riru|truth|all>` → `06_verify_all.py` → `04_make_livearea.py`。

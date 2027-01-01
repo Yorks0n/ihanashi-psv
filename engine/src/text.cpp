@@ -1,5 +1,6 @@
 #include "text.hpp"
 #include "common.hpp"
+#include "pak.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -92,6 +93,12 @@ bool TextRenderer::init(SDL_Renderer* renderer) {
                 } else {
                     std::printf("[Text] Loaded font into RAM: %.1f MB\n", sz / (1024.0 * 1024.0));
                 }
+            }
+        }
+        if (font_bytes_.empty() && global_pak().is_open()) {
+            if (global_pak().read_bytes("font/game.ttc", font_bytes_) && !font_bytes_.empty()) {
+                std::printf("[Text] Loaded font from assets.pak into RAM: %.1f MB\n",
+                            font_bytes_.size() / (1024.0 * 1024.0));
             }
         }
     }
