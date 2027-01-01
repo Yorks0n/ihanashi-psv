@@ -1,0 +1,64 @@
+# ==============================================================================
+# Strictly ignore ALL original game files, extracted/processed assets,
+# compiled scripts containing game text, commercial fonts, builds, and VPKs.
+# ==============================================================================
+
+# Extracted raw data, staging bundles, and runtime logs/screenshots
+work/
+
+# Processed PSV assets (images, audio, video, fonts, compiled dialogue JSONs)
+build_assets/
+
+# CMake / VitaSDK build artifacts and packaged VPKs
+build/
+build_demo/
+build_full/
+build_*/
+*.vpk
+*.velf
+*.elf
+*.self
+*.bin
+*.sfo
+*.o
+*.obj
+
+# Generated LiveArea PNGs derived from original game artwork (keep template.xml)
+engine/sce_sys/icon0.png
+engine/sce_sys/pic0.png
+engine/sce_sys/livearea/contents/*.png
+
+# Automated Vita3K test outputs (screenshots, contact sheets, logs)
+tests/runs/
+tests/.vita3k.lock
+
+# Raw PC game archives / executables / media / fonts (defense-in-depth)
+*.asar
+*.exe
+*.dll
+*.pak
+*.sav
+*.ks
+*.tjs
+*.tbp
+*.mp4
+*.webm
+*.ogg
+*.mp3
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.gif
+*.ttf
+*.ttc
+*.otf
+
+# OS / Editor / Python caches
+.DS_Store
+__pycache__/
+*.py[cod]
+*.swp
+.vscode/
+.idea/
