@@ -112,6 +112,13 @@ void AssetManager::clear_textures() {
     }
     lru_.clear();
     index_.clear();
+    for (auto& kv : mask_cache_) {
+        if (kv.second.tex) {
+            SDL_DestroyTexture(kv.second.tex);
+            kv.second.tex = nullptr;
+        }
+    }
+    mask_cache_.clear();
 }
 
 void AssetManager::worker_loop() {
@@ -286,6 +293,71 @@ TexInfo AssetManager::get_texture(const std::string& rel_path) {
         return {};
     }
     return upload_surface(rel_path, surf);
+}
+
+TexInfo AssetManager::get_mask_texture(const std::string& rel_path, bool is_multiply) {
+    if (!renderer_ || rel_path.empty()) return {};
+
+    std::string key = (is_multiply ? "mul:" : "scr:") + rel_path;
+    auto it = mask_cache_.find(key);
+    if (it != mask_cache_.end()) return it->second;
+
+    SDL_Surface* src = nullptr;
+    if (mtx_) {
+        SDL_LockMutex(mtx_);
+        auto rit = ready_idx_.find(rel_path);
+        if (rit != ready_idx_.end()) {
+            src = rit->second->surf;
+            ready_surfaces_.erase(rit->second);
+            ready_idx_.erase(rit);
+        }
+        SDL_UnlockMutex(mtx_);
+    }
+    if (!src) {
+        std::vector<uint8_t> scratch;
+        src = decode_surface_with_fp(nullptr, rel_path, scratch);
+    }
+    if (!src) return {};
+
+    SDL_Surface* rgba = SDL_ConvertSurfaceFormat(src, SDL_PIXELFORMAT_RGBA32, 0);
+    SDL_FreeSurface(src);
+    if (!rgba) return {};
+
+    if (SDL_LockSurface(rgba) == 0) {
+        for (int y = 0; y < rgba->h; ++y) {
+            uint8_t* row = static_cast<uint8_t*>(rgba->pixels) + y * rgba->pitch;
+            for (int x = 0; x < rgba->w; ++x) {
+                uint8_t* p = row + x * 4;
+                uint8_t luma = static_cast<uint8_t>((77 * p[0] + 150 * p[1] + 29 * p[2]) >> 8);
+                if (is_multiply) {
+                    p[0] = 0;
+                    p[1] = 0;
+                    p[2] = 0;
+                    p[3] = static_cast<uint8_t>(255 - luma);
+                } else {
+                    p[0] = 255;
+                    p[1] = 255;
+                    p[2] = 255;
+                    p[3] = luma;
+                }
+            }
+        }
+        SDL_UnlockSurface(rgba);
+    }
+
+    SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, rgba);
+    TexInfo info;
+    info.tex = tex;
+    info.tex_w = rgba->w;
+    info.tex_h = rgba->h;
+    info.logical_w = LOGICAL_W;
+    info.logical_h = LOGICAL_H;
+    SDL_FreeSurface(rgba);
+
+    if (!tex) return {};
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    mask_cache_[key] = info;
+    return info;
 }
 
 } // namespace ihanashi

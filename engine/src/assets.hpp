@@ -29,6 +29,11 @@ public:
     // Load or fetch cached texture (LRU, capped to avoid PSV OOM)
     TexInfo get_texture(const std::string& rel_path);
 
+    // Load or fetch a hardware alpha-blend mask texture derived from a grayscale mask image.
+    // is_multiply=true  -> black RGB + alpha=(255-luma)  => exact fadeable CSS multiply
+    // is_multiply=false -> white RGB + alpha=(luma)      => exact fadeable CSS screen
+    TexInfo get_mask_texture(const std::string& rel_path, bool is_multiply);
+
     // Queue an image to be read & decoded off the main thread on the background worker.
     void prefetch_texture(const std::string& rel_path);
 
@@ -56,6 +61,7 @@ private:
     };
     std::list<CacheNode> lru_;
     std::unordered_map<std::string, std::list<CacheNode>::iterator> index_;
+    std::unordered_map<std::string, TexInfo> mask_cache_;
 
     // Logical dimensions from media_meta.json
     std::unordered_map<std::string, std::pair<int, int>> orig_dims_;

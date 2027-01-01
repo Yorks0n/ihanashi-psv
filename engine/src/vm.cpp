@@ -110,6 +110,10 @@ void ScriptVM::reset_state() {
     bg_trans_dur_ = 0.0f;
     cur_filter_.clear();
     bg_mask_active_ = false;
+    bg_mask_phase2_ = false;
+    bg_mask_color_bg_.clear();
+    bg_mask_target_bg_.clear();
+    bg_mask_elapsed_ = 0.0f;
     charas_.clear();
     layers_.clear();
     for (int i = 0; i < 5; ++i) layer_visible_[i] = true;
@@ -130,6 +134,7 @@ void ScriptVM::reset_state() {
     visible_cps_f_ = 0.0f;
     wait_state_ = WaitState::None;
     wait_timer_ = 0.0f;
+    timer_elapsed_ = 0.0f;
     is_stop_locked_ = false;
     choices_.clear();
     choice_sel_ = 0;
@@ -231,7 +236,9 @@ void ScriptVM::schedule_lookahead() {
             if (!img.empty()) assets_.prefetch_texture(assets_.resolve_filtered_bg(img, sim_filter));
         } else if (op == "bg_mask") {
             std::string img = ins.str("img");
+            std::string cbg = ins.str("color_bg");
             std::string mask = ins.str("mask");
+            if (!cbg.empty()) assets_.prefetch_texture(cbg);
             if (!img.empty()) assets_.prefetch_texture(assets_.resolve_filtered_bg(img, sim_filter));
             if (!mask.empty()) assets_.prefetch_texture(mask);
         } else if (op == "chara_show" || op == "chara_mod") {
@@ -347,7 +354,7 @@ std::string ScriptVM::resolve_voice_for_speaker(const std::string& speaker_id) {
     return path;
 }
 
-void ScriptVM::step_ops() {
+void ScriptVM::step_ops(int depth) {
     const auto& ops = scene_doc_.get("ops");
     if (!ops.is_array()) return;
 
@@ -493,25 +500,73 @@ void ScriptVM::step_ops() {
             if (ins.boolean("wait", true) && bg_trans_dur_ > 0.01f && !skip_mode_) {
                 wait_state_ = WaitState::Timer;
                 wait_timer_ = bg_trans_dur_;
+                timer_elapsed_ = 0.0f;
                 wait_skippable_ = true;
             }
         } else if (op == "bg_mask") {
-            // High-fidelity white/black mask transition
-            prev_bg_ = cur_bg_;
-            cur_bg_ = ins.str("img");
-            bg_mask_img_ = ins.str("mask");
-            bg_mask_mode_ = ins.str("mode", "screen");
-            int dur_ms = ins.integer("time", 1000);
-            bg_mask_dur_ = skip_mode_ ? 0.0f : (dur_ms / 1000.0f);
-            bg_mask_t_ = 0.0f;
-            bg_mask_active_ = bg_mask_dur_ > 0.01f;
-            bg_trans_dur_ = bg_mask_dur_;
-            bg_trans_t_ = bg_mask_active_ ? 0.0f : 1.0f;
-            charas_.clear();
-            if (!cur_bg_.empty()) assets_.get_texture(assets_.resolve_filtered_bg(cur_bg_, cur_filter_));
-            if (bg_mask_active_) {
+            // Faithful 2-phase TyranoScript bg_mask ([bmb]/[bmw]):
+            // Phase 1 (timeb): fade old scene + characters smoothly into solid black/white color_bg.
+            // Phase 2 (time):  fade new target BG in from color_bg while grayscale alpha mask dissolves 1 -> 0.
+            std::string target_img = ins.str("img");
+            std::string mode = ins.str("mode", "screen");
+            std::string default_cbg = (mode == "multiply") ? "bg/black.jpg" : "bg/white.jpg";
+            std::string color_bg = ins.str("color_bg", default_cbg);
+            if (color_bg.empty()) color_bg = default_cbg;
+            std::string mask_img = ins.str("mask", "ui/image/mask/sun.jpg");
+            std::string method = ins.str("method", "fadeIn");
+            int timeb_ms = ins.integer("timeb", 500);
+            int time_ms = ins.integer("time", 1000);
+
+            if (skip_mode_ || (timeb_ms <= 10 && time_ms <= 10)) {
+                prev_bg_.clear();
+                cur_bg_ = target_img;
+                bg_trans_dur_ = 0.0f;
+                bg_trans_t_ = 1.0f;
+                bg_mask_active_ = false;
+                bg_mask_phase2_ = false;
+                charas_.clear();
+                if (!cur_bg_.empty()) assets_.get_texture(assets_.resolve_filtered_bg(cur_bg_, cur_filter_));
+            } else {
+                bg_mask_color_bg_ = color_bg;
+                bg_mask_target_bg_ = target_img;
+                bg_mask_img_ = mask_img;
+                bg_mask_mode_ = mode;
+                bg_mask_method_ = method;
+                bg_mask_timeb_ = std::max(0.05f, timeb_ms / 1000.0f);
+                bg_mask_time_ = std::max(0.05f, time_ms / 1000.0f);
+                bg_mask_elapsed_ = 0.0f;
+                bg_mask_active_ = true;
+                bg_mask_phase2_ = false;
+
+                // Phase 1: smoothly fade current BG -> color_bg and fade out characters
+                prev_bg_ = cur_bg_;
+                cur_bg_ = bg_mask_color_bg_;
+                bg_method_ = "fadeIn";
+                bg_trans_dur_ = bg_mask_timeb_;
+                bg_trans_t_ = 0.0f;
+
+                float ch_fade = std::min(0.25f, bg_mask_timeb_);
+                for (auto& ch : charas_) {
+                    if (!ch.removing) {
+                        ch.removing = true;
+                        ch.target_alpha = 0.0f;
+                        ch.fade_dur = ch_fade;
+                        ch.fade_elapsed = 0.0f;
+                    }
+                }
+
+                // Ensure color_bg is ready immediately and decode target_bg off-thread during Phase 1
+                assets_.get_texture(bg_mask_color_bg_);
+                if (!bg_mask_target_bg_.empty()) {
+                    assets_.prefetch_texture(assets_.resolve_filtered_bg(bg_mask_target_bg_, cur_filter_));
+                }
+                if (!bg_mask_img_.empty()) {
+                    assets_.get_mask_texture(bg_mask_img_, bg_mask_mode_ == "multiply");
+                }
+
                 wait_state_ = WaitState::Timer;
-                wait_timer_ = bg_mask_dur_;
+                wait_timer_ = bg_mask_timeb_ + bg_mask_time_;
+                timer_elapsed_ = 0.0f;
                 wait_skippable_ = true;
             }
         } else if (op == "chara_show") {
@@ -888,7 +943,12 @@ void ScriptVM::step_ops() {
                 pending_event_ = "demo_end:" + next_sc;
                 return;
             }
-            return; // continue next frame cleanly
+            // Immediately execute opening ops of the next scene on the same frame
+            // to prevent a 1-frame stale/blank flash between scenes.
+            if (depth < 4) {
+                step_ops(depth + 1);
+            }
+            return;
         } else if (op == "system_event") {
             pending_event_ = ins.str("event");
             return;
@@ -927,6 +987,10 @@ void ScriptVM::step_ops() {
         }
     }
 
+    if (wait_state_ == WaitState::Timer) {
+        timer_elapsed_ = 0.0f;
+    }
+
     // As soon as VM pauses on a line/timer/choice, queue upcoming voices/images/dialogue text
     // so the next Circle press executes in <0.1ms on real PS Vita hardware.
     schedule_lookahead();
@@ -956,18 +1020,44 @@ std::string ScriptVM::update(float dt, const InputState& in) {
     if (in.r_trig) set_skip_mode(!skip_mode_);
     bool fast_skip = skip_mode_ || in.r_held;
 
+    // Clamp per-frame transition delta so a single slow frame never jumps chunks of a fade
+    float anim_dt = std::min(dt, 0.033f);
+
     // Update transitions
-    if (bg_trans_t_ < 1.0f && bg_trans_dur_ > 0.0f) {
-        bg_trans_t_ = std::min(1.0f, bg_trans_t_ + dt / bg_trans_dur_);
-    }
     if (bg_mask_active_) {
-        bg_mask_t_ += dt / std::max(0.01f, bg_mask_dur_);
-        if (bg_mask_t_ >= 1.0f) bg_mask_active_ = false;
+        bg_mask_elapsed_ += anim_dt;
+        if (bg_mask_elapsed_ < bg_mask_timeb_) {
+            // Phase 1: smooth fade old BG -> color_bg (black/white)
+            bg_trans_t_ = std::clamp(bg_mask_elapsed_ / bg_mask_timeb_, 0.0f, 1.0f);
+        } else {
+            if (!bg_mask_phase2_) {
+                // Midpoint: screen is now solid black/white -> swap to target BG cleanly
+                bg_mask_phase2_ = true;
+                charas_.clear();
+                prev_bg_ = bg_mask_color_bg_;
+                cur_bg_ = bg_mask_target_bg_;
+                bg_method_ = bg_mask_method_;
+                bg_trans_dur_ = bg_mask_time_;
+                bg_trans_t_ = 0.0f;
+                if (!cur_bg_.empty()) {
+                    assets_.get_texture(assets_.resolve_filtered_bg(cur_bg_, cur_filter_));
+                }
+            }
+            float p2 = std::clamp((bg_mask_elapsed_ - bg_mask_timeb_) / bg_mask_time_, 0.0f, 1.0f);
+            bg_trans_t_ = p2;
+            if (p2 >= 1.0f) {
+                bg_mask_active_ = false;
+                bg_mask_phase2_ = false;
+                prev_bg_.clear();
+            }
+        }
+    } else if (bg_trans_t_ < 1.0f && bg_trans_dur_ > 0.0f) {
+        bg_trans_t_ = std::min(1.0f, bg_trans_t_ + anim_dt / bg_trans_dur_);
     }
 
     // Update message box fade
     if (msg_box_dur_ > 0.0f && msg_box_alpha_ != msg_box_target_) {
-        msg_box_elapsed_ += dt;
+        msg_box_elapsed_ += anim_dt;
         float t = std::clamp(msg_box_elapsed_ / msg_box_dur_, 0.0f, 1.0f);
         msg_box_alpha_ = msg_box_target_ > 0.5f ? t : (1.0f - t);
     }
@@ -975,12 +1065,12 @@ std::string ScriptVM::update(float dt, const InputState& in) {
     // Update characters
     for (auto& ch : charas_) {
         if (ch.fade_dur > 0.0f && ch.alpha != ch.target_alpha) {
-            ch.fade_elapsed += dt;
+            ch.fade_elapsed += anim_dt;
             float t = std::clamp(ch.fade_elapsed / ch.fade_dur, 0.0f, 1.0f);
             ch.alpha = ch.target_alpha > 0.5f ? t : (1.0f - t);
         }
         if (ch.cross_t < 1.0f && ch.cross_dur > 0.0f) {
-            ch.cross_t = std::min(1.0f, ch.cross_t + dt / ch.cross_dur);
+            ch.cross_t = std::min(1.0f, ch.cross_t + anim_dt / ch.cross_dur);
         }
     }
     charas_.erase(std::remove_if(charas_.begin(), charas_.end(),
@@ -991,7 +1081,7 @@ std::string ScriptVM::update(float dt, const InputState& in) {
     bool any_anim = false;
     for (auto& el : layers_) {
         if (el.animating) {
-            el.anim_elapsed += dt;
+            el.anim_elapsed += anim_dt;
             float t = std::clamp(el.anim_elapsed / std::max(0.001f, el.anim_dur), 0.0f, 1.0f);
             float e = ease_val(t, "ease");
             el.x = el.start_x + (el.end_x - el.start_x) * e;
@@ -1006,7 +1096,7 @@ std::string ScriptVM::update(float dt, const InputState& in) {
 
     // Update camera
     if (camera_.animating) {
-        camera_.elapsed += dt;
+        camera_.elapsed += anim_dt;
         float t = std::clamp(camera_.elapsed / std::max(0.001f, camera_.dur), 0.0f, 1.0f);
         float e = ease_val(t, camera_.ease);
         camera_.x = camera_.sx + (camera_.ex - camera_.sx) * e;
@@ -1018,7 +1108,7 @@ std::string ScriptVM::update(float dt, const InputState& in) {
     // Update overlays & mask
     for (auto& ov : overlays_) {
         if (ov.dur > 0.0f && ov.alpha != ov.target_alpha) {
-            ov.elapsed += dt;
+            ov.elapsed += anim_dt;
             float t = std::clamp(ov.elapsed / ov.dur, 0.0f, 1.0f);
             ov.alpha = ov.start_alpha + (ov.target_alpha - ov.start_alpha) * t;
         }
@@ -1028,7 +1118,7 @@ std::string ScriptVM::update(float dt, const InputState& in) {
                     overlays_.end());
 
     if (mask_active_ && mask_dur_ > 0.0f && mask_alpha_ != mask_target_) {
-        mask_elapsed_ += dt;
+        mask_elapsed_ += anim_dt;
         float t = std::clamp(mask_elapsed_ / mask_dur_, 0.0f, 1.0f);
         mask_alpha_ = mask_target_ > 0.5f ? t : (1.0f - t);
         if (t >= 1.0f && mask_target_ <= 0.0f) mask_active_ = false;
@@ -1090,11 +1180,34 @@ std::string ScriptVM::update(float dt, const InputState& in) {
         }
 
         case WaitState::Timer: {
-            wait_timer_ -= dt;
-            if (wait_timer_ <= 0.0f || (wait_skippable_ && (advance || fast_skip))) {
+            wait_timer_ -= anim_dt;
+            timer_elapsed_ += anim_dt;
+            bool manual_skip = wait_skippable_ && advance && timer_elapsed_ >= 0.18f;
+            if (wait_timer_ <= 0.0f || fast_skip || manual_skip) {
                 wait_timer_ = 0.0f;
+                timer_elapsed_ = 0.0f;
+                if (bg_mask_active_) {
+                    cur_bg_ = bg_mask_target_bg_;
+                    prev_bg_.clear();
+                    bg_mask_active_ = false;
+                    bg_mask_phase2_ = false;
+                    charas_.clear();
+                    if (!cur_bg_.empty()) {
+                        assets_.get_texture(assets_.resolve_filtered_bg(cur_bg_, cur_filter_));
+                    }
+                }
                 bg_trans_t_ = 1.0f;
-                bg_mask_active_ = false;
+                prev_bg_.clear();
+                // Cleanly finalize any mid-fade removals when timer completes or is skipped
+                charas_.erase(std::remove_if(charas_.begin(), charas_.end(),
+                                             [](const CharaState& c) { return c.removing; }),
+                              charas_.end());
+                for (auto& ov : overlays_) {
+                    if (ov.removing) ov.alpha = 0.0f;
+                }
+                overlays_.erase(std::remove_if(overlays_.begin(), overlays_.end(),
+                                               [](const LayerModeOverlay& o) { return o.removing; }),
+                                overlays_.end());
                 wait_state_ = WaitState::None;
                 step_ops();
             }
@@ -1169,7 +1282,7 @@ std::string ScriptVM::update(float dt, const InputState& in) {
 }
 
 void ScriptVM::render_background(float qx, float qy) {
-    auto draw_bg_tex = [&](const std::string& bg_rel, uint8_t alpha, float off_x) {
+    auto draw_bg_tex = [&](const std::string& bg_rel, uint8_t alpha, float off_x, float off_y) {
         if (bg_rel.empty()) return;
         std::string resolved = assets_.resolve_filtered_bg(bg_rel, cur_filter_);
         TexInfo ti = assets_.get_texture(resolved);
@@ -1180,13 +1293,13 @@ void ScriptVM::render_background(float qx, float qy) {
         float dh = LOGICAL_H * z;
         // Exact TyranoScript kag.tag_camera.js convention: translate(-x, +y) with center origin
         float dx = (LOGICAL_W - dw) * 0.5f - camera_.x + off_x + qx;
-        float dy = (LOGICAL_H - dh) * 0.5f + camera_.y + qy;
+        float dy = (LOGICAL_H - dh) * 0.5f + camera_.y + off_y + qy;
         // If tall/wide panorama (e.g. 1280x2772 cave), draw at logical ratio
         if (ti.logical_w > 1350 || ti.logical_h > 800) {
             dw = ti.logical_w * z;
             dh = ti.logical_h * z;
             dx = -camera_.x + off_x + qx;
-            dy = camera_.y + qy;
+            dy = camera_.y + off_y + qy;
         }
         SDL_Rect dst = {sx(dx), sy(dy), sw(dw), sh(dh)};
         SDL_RenderCopy(renderer_, ti.tex, nullptr, &dst);
@@ -1194,26 +1307,37 @@ void ScriptVM::render_background(float qx, float qy) {
     };
 
     if (bg_trans_t_ < 1.0f && !prev_bg_.empty()) {
-        draw_bg_tex(prev_bg_, 255, 0.0f);
-        uint8_t a = static_cast<uint8_t>(std::clamp(bg_trans_t_, 0.0f, 1.0f) * 255.0f);
-        float off_x = 0.0f;
-        if (bg_method_ == "fadeInLeft") off_x = (1.0f - bg_trans_t_) * -120.0f;
-        else if (bg_method_ == "fadeInRight") off_x = (1.0f - bg_trans_t_) * 120.0f;
-        draw_bg_tex(cur_bg_, a, off_x);
+        draw_bg_tex(prev_bg_, 255, 0.0f, 0.0f);
+        float t = std::clamp(bg_trans_t_, 0.0f, 1.0f);
+        // Smooth cubic ease-out for slide motion so directional transitions feel fluid
+        float inv = 1.0f - t;
+        float rem = inv * inv * inv;
+        uint8_t a = static_cast<uint8_t>(t * 255.0f);
+        float off_x = 0.0f, off_y = 0.0f;
+        if (bg_method_ == "fadeInLeft") off_x = -80.0f * rem;
+        else if (bg_method_ == "fadeInRight") off_x = 80.0f * rem;
+        else if (bg_method_ == "fadeInUp") off_y = 48.0f * rem;
+        else if (bg_method_ == "fadeInDown") off_y = -48.0f * rem;
+        draw_bg_tex(cur_bg_, a, off_x, off_y);
     } else {
-        draw_bg_tex(cur_bg_, 255, 0.0f);
+        draw_bg_tex(cur_bg_, 255, 0.0f, 0.0f);
     }
 
-    if (bg_mask_active_ && !bg_mask_img_.empty()) {
-        TexInfo mi = assets_.get_texture(bg_mask_img_);
+    // Phase 2 of bg_mask: smoothly dissolve the hardware alpha-mask overlay from 1.0 -> 0.0
+    if (bg_mask_active_ && bg_mask_phase2_ && !bg_mask_img_.empty()) {
+        bool is_mul = (bg_mask_mode_ == "multiply");
+        TexInfo mi = assets_.get_mask_texture(bg_mask_img_, is_mul);
         if (mi.tex) {
-            float peak = std::sin(std::clamp(bg_mask_t_, 0.0f, 1.0f) * 3.14159265f);
-            SDL_SetTextureBlendMode(mi.tex, bg_mask_mode_ == "multiply" ? SDL_BLENDMODE_MOD : SDL_BLENDMODE_ADD);
-            SDL_SetTextureAlphaMod(mi.tex, static_cast<uint8_t>(peak * 220.0f));
-            SDL_Rect dst = {0, 0, SCREEN_W, SCREEN_H};
-            SDL_RenderCopy(renderer_, mi.tex, nullptr, &dst);
-            SDL_SetTextureBlendMode(mi.tex, SDL_BLENDMODE_BLEND);
-            SDL_SetTextureAlphaMod(mi.tex, 255);
+            float p2 = std::clamp((bg_mask_elapsed_ - bg_mask_timeb_) / std::max(0.01f, bg_mask_time_), 0.0f, 1.0f);
+            float mask_a = 1.0f - p2;
+            uint8_t a = static_cast<uint8_t>(mask_a * 255.0f);
+            if (a > 0) {
+                SDL_SetTextureBlendMode(mi.tex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureAlphaMod(mi.tex, a);
+                SDL_Rect dst = {0, 0, SCREEN_W, SCREEN_H};
+                SDL_RenderCopy(renderer_, mi.tex, nullptr, &dst);
+                SDL_SetTextureAlphaMod(mi.tex, 255);
+            }
         }
     }
 }
@@ -1282,18 +1406,21 @@ void ScriptVM::render_overlays() {
         if (ov.alpha <= 0.005f) continue;
         uint8_t a = static_cast<uint8_t>(std::clamp(ov.alpha, 0.0f, 1.0f) * 255.0f);
         if (!ov.img.empty()) {
-            TexInfo ti = assets_.get_texture(ov.img);
+            bool is_mul = (ov.mode == "multiply");
+            bool is_scr = (ov.mode == "screen" || ov.mode == "lighten");
+            TexInfo ti = (is_mul || is_scr)
+                ? assets_.get_mask_texture(ov.img, is_mul)
+                : assets_.get_texture(ov.img);
             if (!ti.tex) continue;
-            SDL_BlendMode bm = SDL_BLENDMODE_BLEND;
-            if (ov.mode == "screen" || ov.mode == "lighten") bm = SDL_BLENDMODE_ADD;
-            else if (ov.mode == "multiply") bm = SDL_BLENDMODE_MOD;
-            SDL_SetTextureBlendMode(ti.tex, bm);
+            SDL_SetTextureBlendMode(ti.tex, SDL_BLENDMODE_BLEND);
             SDL_SetTextureAlphaMod(ti.tex, a);
             SDL_Rect dst = {0, 0, SCREEN_W, SCREEN_H};
             SDL_RenderCopy(renderer_, ti.tex, nullptr, &dst);
-            SDL_SetTextureBlendMode(ti.tex, SDL_BLENDMODE_BLEND);
             SDL_SetTextureAlphaMod(ti.tex, 255);
         } else {
+            // CSS multiply with pure white (0xFFFFFF) and screen with pure black (0x000000) are no-ops
+            if (ov.mode == "multiply" && (ov.color & 0xFFFFFF) == 0xFFFFFF) continue;
+            if ((ov.mode == "screen" || ov.mode == "lighten") && (ov.color & 0xFFFFFF) == 0x000000) continue;
             SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
             SDL_SetRenderDrawColor(renderer_,
                                    (ov.color >> 16) & 0xFF,

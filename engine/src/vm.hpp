@@ -154,7 +154,7 @@ public:
 
 private:
     bool load_scene_json(const std::string& scene_id);
-    void step_ops();
+    void step_ops(int depth = 0);
     void schedule_lookahead();
     bool eval_condition(const std::string& exp) const;
     void layout_characters();
@@ -200,10 +200,15 @@ private:
     float bg_trans_dur_ = 0.0f;
     std::string cur_filter_;
     bool bg_mask_active_ = false;
+    bool bg_mask_phase2_ = false;
+    std::string bg_mask_color_bg_;
+    std::string bg_mask_target_bg_;
     std::string bg_mask_img_;
     std::string bg_mask_mode_ = "screen";
-    float bg_mask_t_ = 0.0f;
-    float bg_mask_dur_ = 0.0f;
+    std::string bg_mask_method_ = "fadeIn";
+    float bg_mask_elapsed_ = 0.0f;
+    float bg_mask_timeb_ = 0.5f;
+    float bg_mask_time_ = 1.0f;
 
     // Characters & foreground layers
     std::vector<CharaState> charas_;
@@ -273,6 +278,7 @@ private:
     };
     WaitState wait_state_ = WaitState::None;
     float wait_timer_ = 0.0f;
+    float timer_elapsed_ = 0.0f;
     bool wait_skippable_ = false;
     bool is_stop_locked_ = false;
 
