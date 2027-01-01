@@ -2,13 +2,40 @@
 #include "common.hpp"
 #include "pak.hpp"
 #include <SDL_image.h>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
 namespace ihanashi {
 
+namespace {
+
+SDL_Surface* decode_surface_with_fp(std::FILE* pak_fp, const std::string& rel_path, std::vector<uint8_t>& scratch) {
+    SDL_Surface* surf = nullptr;
+    if (global_pak().is_open()) {
+        bool ok = pak_fp ? global_pak().read_bytes_with_fp(pak_fp, rel_path, scratch)
+                         : global_pak().read_bytes(rel_path, scratch);
+        if (ok && !scratch.empty()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(scratch.data(), static_cast<int>(scratch.size()));
+            if (rw) surf = IMG_Load_RW(rw, 1);
+        }
+    }
+    if (!surf) {
+        std::string full = asset_path(rel_path);
+        surf = IMG_Load(full.c_str());
+    }
+    return surf;
+}
+
+} // namespace
+
 AssetManager::~AssetManager() {
     shutdown();
+}
+
+int SDLCALL AssetManager::worker_entry(void* data) {
+    static_cast<AssetManager*>(data)->worker_loop();
+    return 0;
 }
 
 bool AssetManager::init(SDL_Renderer* renderer) {
@@ -41,15 +68,42 @@ bool AssetManager::init(SDL_Renderer* renderer) {
             }
         }
     }
+
+    mtx_ = SDL_CreateMutex();
+    cv_ = SDL_CreateCond();
+    stop_worker_ = false;
+    if (mtx_ && cv_) {
+        worker_ = SDL_CreateThreadWithStackSize(AssetManager::worker_entry, "AssetPrefetch", 256 * 1024, this);
+    }
     return true;
 }
 
 void AssetManager::shutdown() {
+    if (mtx_ && cv_ && worker_) {
+        SDL_LockMutex(mtx_);
+        stop_worker_ = true;
+        SDL_CondBroadcast(cv_);
+        SDL_UnlockMutex(mtx_);
+        SDL_WaitThread(worker_, nullptr);
+        worker_ = nullptr;
+    }
     clear_textures();
+    if (cv_) { SDL_DestroyCond(cv_); cv_ = nullptr; }
+    if (mtx_) { SDL_DestroyMutex(mtx_); mtx_ = nullptr; }
     renderer_ = nullptr;
 }
 
 void AssetManager::clear_textures() {
+    if (mtx_) SDL_LockMutex(mtx_);
+    for (auto& rs : ready_surfaces_) {
+        if (rs.surf) SDL_FreeSurface(rs.surf);
+    }
+    ready_surfaces_.clear();
+    ready_idx_.clear();
+    prefetch_queue_.clear();
+    in_flight_.clear();
+    if (mtx_) SDL_UnlockMutex(mtx_);
+
     for (auto& node : lru_) {
         if (node.info.tex) {
             SDL_DestroyTexture(node.info.tex);
@@ -60,43 +114,69 @@ void AssetManager::clear_textures() {
     index_.clear();
 }
 
-std::string AssetManager::resolve_filtered_bg(const std::string& bg_rel, const std::string& filter_key) const {
-    if (filter_key.empty() || bg_rel.empty()) return bg_rel;
-    std::string sub = bg_rel;
-    if (sub.rfind("bg/", 0) == 0) sub = sub.substr(3);
-    auto it = filter_map_.find(sub);
-    if (it != filter_map_.end()) {
-        auto it2 = it->second.find(filter_key);
-        if (it2 != it->second.end()) {
-            return it2->second;
+void AssetManager::worker_loop() {
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    std::FILE* pak_fp = global_pak().open_raw_fp();
+    std::vector<uint8_t> scratch;
+    scratch.reserve(256 * 1024);
+
+    while (true) {
+        std::string path;
+        SDL_LockMutex(mtx_);
+        while (!stop_worker_ && prefetch_queue_.empty()) {
+            SDL_CondWait(cv_, mtx_);
         }
+        if (stop_worker_) {
+            SDL_UnlockMutex(mtx_);
+            break;
+        }
+        path = std::move(prefetch_queue_.front());
+        prefetch_queue_.pop_front();
+        SDL_UnlockMutex(mtx_);
+
+        if (path.empty()) continue;
+
+        SDL_Surface* surf = decode_surface_with_fp(pak_fp, path, scratch);
+
+        SDL_LockMutex(mtx_);
+        in_flight_.erase(path);
+        if (surf) {
+            if (ready_idx_.count(path)) {
+                SDL_FreeSurface(surf);
+            } else {
+                while (ready_surfaces_.size() >= MAX_PREFETCH_SURFACES) {
+                    auto& back = ready_surfaces_.back();
+                    if (back.surf) SDL_FreeSurface(back.surf);
+                    ready_idx_.erase(back.key);
+                    ready_surfaces_.pop_back();
+                }
+                ready_surfaces_.push_front({std::move(path), surf});
+                ready_idx_[ready_surfaces_.front().key] = ready_surfaces_.begin();
+            }
+        }
+        SDL_UnlockMutex(mtx_);
     }
-    return bg_rel;
+
+    if (pak_fp) {
+        std::fclose(pak_fp);
+    }
 }
 
-TexInfo AssetManager::get_texture(const std::string& rel_path) {
-    if (!renderer_ || rel_path.empty()) return {};
+void AssetManager::prefetch_texture(const std::string& rel_path) {
+    if (!worker_ || !mtx_ || !cv_ || rel_path.empty()) return;
+    if (index_.count(rel_path)) return;
+    SDL_LockMutex(mtx_);
+    if (!ready_idx_.count(rel_path) && !in_flight_.count(rel_path) && prefetch_queue_.size() < MAX_PREFETCH_QUEUE) {
+        in_flight_.insert(rel_path);
+        prefetch_queue_.push_back(rel_path);
+        SDL_CondSignal(cv_);
+    }
+    SDL_UnlockMutex(mtx_);
+}
 
-    auto it = index_.find(rel_path);
-    if (it != index_.end()) {
-        lru_.splice(lru_.begin(), lru_, it->second);
-        return it->second->info;
-    }
-
-    SDL_Surface* surf = nullptr;
-    if (global_pak().is_open()) {
-        std::vector<uint8_t> buf;
-        if (global_pak().read_bytes(rel_path, buf) && !buf.empty()) {
-            SDL_RWops* rw = SDL_RWFromConstMem(buf.data(), static_cast<int>(buf.size()));
-            if (rw) surf = IMG_Load_RW(rw, 1);
-        }
-    }
-    if (!surf) {
-        std::string full = asset_path(rel_path);
-        surf = IMG_Load(full.c_str());
-    }
-    if (!surf) {
-        std::printf("[Asset] IMG_Load failed: %s (%s)\n", rel_path.c_str(), IMG_GetError());
+TexInfo AssetManager::upload_surface(const std::string& rel_path, SDL_Surface* surf) {
+    if (!renderer_ || !surf) {
+        if (surf) SDL_FreeSurface(surf);
         return {};
     }
 
@@ -123,7 +203,6 @@ TexInfo AssetManager::get_texture(const std::string& rel_path) {
         info.logical_h = static_cast<int>(std::lround(info.tex_h / SCALE_Y));
     }
 
-    // Evict oldest if over budget
     while (lru_.size() >= MAX_TEXTURES) {
         auto& back = lru_.back();
         if (back.info.tex) SDL_DestroyTexture(back.info.tex);
@@ -134,6 +213,79 @@ TexInfo AssetManager::get_texture(const std::string& rel_path) {
     lru_.push_front({rel_path, info});
     index_[rel_path] = lru_.begin();
     return info;
+}
+
+void AssetManager::pump_uploads(int max_uploads) {
+    if (!renderer_ || !mtx_ || max_uploads <= 0) return;
+    for (int i = 0; i < max_uploads; ++i) {
+        std::string key;
+        SDL_Surface* surf = nullptr;
+        SDL_LockMutex(mtx_);
+        if (!ready_surfaces_.empty()) {
+            auto it = std::prev(ready_surfaces_.end());
+            key = std::move(it->key);
+            surf = it->surf;
+            ready_idx_.erase(key);
+            ready_surfaces_.erase(it);
+        }
+        SDL_UnlockMutex(mtx_);
+        if (!surf) break;
+        if (index_.count(key)) {
+            SDL_FreeSurface(surf);
+            continue;
+        }
+        upload_surface(key, surf);
+    }
+}
+
+std::string AssetManager::resolve_filtered_bg(const std::string& bg_rel, const std::string& filter_key) const {
+    if (filter_key.empty() || bg_rel.empty()) return bg_rel;
+    std::string sub = bg_rel;
+    if (sub.rfind("bg/", 0) == 0) sub = sub.substr(3);
+    auto it = filter_map_.find(sub);
+    if (it != filter_map_.end()) {
+        auto it2 = it->second.find(filter_key);
+        if (it2 != it->second.end()) {
+            return it2->second;
+        }
+    }
+    return bg_rel;
+}
+
+TexInfo AssetManager::get_texture(const std::string& rel_path) {
+    if (!renderer_ || rel_path.empty()) return {};
+
+    // 1. Hot path: already in VRAM cache
+    auto it = index_.find(rel_path);
+    if (it != index_.end()) {
+        lru_.splice(lru_.begin(), lru_, it->second);
+        return it->second->info;
+    }
+
+    // 2. Warm path: already decoded in RAM by background worker -> skip SD I/O & PNG/JPG decode!
+    SDL_Surface* surf = nullptr;
+    if (mtx_) {
+        SDL_LockMutex(mtx_);
+        auto rit = ready_idx_.find(rel_path);
+        if (rit != ready_idx_.end()) {
+            surf = rit->second->surf;
+            ready_surfaces_.erase(rit->second);
+            ready_idx_.erase(rit);
+        }
+        SDL_UnlockMutex(mtx_);
+    }
+    if (surf) {
+        return upload_surface(rel_path, surf);
+    }
+
+    // 3. Cold fallback: synchronous decode
+    std::vector<uint8_t> scratch;
+    surf = decode_surface_with_fp(nullptr, rel_path, scratch);
+    if (!surf) {
+        std::printf("[Asset] IMG_Load failed: %s (%s)\n", rel_path.c_str(), IMG_GetError());
+        return {};
+    }
+    return upload_surface(rel_path, surf);
 }
 
 } // namespace ihanashi

@@ -3,7 +3,6 @@
 #include <SDL.h>
 #include <cstdint>
 #include <cstdio>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,6 +27,11 @@ public:
     // Thread-safe one-shot read into memory buffer (for JSON, PNG/JPG, SE, Voice)
     bool read_bytes(const std::string& rel_path, std::vector<uint8_t>& out);
 
+    // Lock-free concurrent read using a caller-owned FILE* obtained from open_raw_fp().
+    // Safe across background worker threads because entries_ is immutable after open().
+    std::FILE* open_raw_fp() const;
+    bool read_bytes_with_fp(std::FILE* f, const std::string& rel_path, std::vector<uint8_t>& out) const;
+
     // Returns a dedicated SDL_RWops sub-stream with its own FILE* handle (safe for SDL2_mixer audio thread!)
     // Falls back to SDL_RWFromFile(asset_path(rel_path), "rb") if not in pak.
     SDL_RWops* open_rw(const std::string& rel_path) const;
@@ -35,7 +39,7 @@ public:
 private:
     std::string pak_path_;
     std::FILE* fp_ = nullptr;
-    mutable std::mutex io_mtx_;
+    SDL_mutex* io_mtx_ = nullptr;
     std::unordered_map<std::string, PakEntry> entries_;
 };
 

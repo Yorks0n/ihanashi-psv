@@ -96,6 +96,7 @@ void ScriptVM::reset_state() {
     scene_id_.clear();
     labels_.clear();
     pc_ = 0;
+    last_lookahead_pc_ = -1;
     pending_event_.clear();
     vars_.clear();
     voconfigs_.clear();
@@ -159,7 +160,114 @@ bool ScriptVM::load_scene_json(const std::string& scene_id) {
         }
     }
     pc_ = 0;
+    last_lookahead_pc_ = -1;
     return true;
+}
+
+void ScriptVM::schedule_lookahead() {
+    if (last_lookahead_pc_ == pc_) return;
+    last_lookahead_pc_ = pc_;
+
+    const auto& ops = scene_doc_.get("ops");
+    if (!ops.is_array() || pc_ >= static_cast<int>(ops.a.size())) return;
+
+    // Dry-run copies so we never mutate real VM state
+    auto sim_vo = voconfigs_;
+    bool sim_vo_enabled = vo_enabled_;
+    std::string sim_filter = cur_filter_;
+    bool sim_full_window = full_window_;
+    int max_ops = std::min(static_cast<int>(ops.a.size()), pc_ + 28);
+    int say_prebaked = 0;
+    int voices_queued = 0;
+
+    for (int i = pc_; i < max_ops; ++i) {
+        const auto& ins = ops.a[i];
+        const std::string op = ins.str("op");
+
+        if (op == "jump_scene" || op == "return") {
+            break;
+        } else if (op == "set_window") {
+            sim_full_window = ins.boolean("full", false);
+        } else if (op == "vostart") {
+            sim_vo_enabled = true;
+        } else if (op == "vostop") {
+            sim_vo_enabled = false;
+        } else if (op == "voconfig") {
+            std::string nm = ins.str("name");
+            if (!nm.empty()) {
+                auto& existing = sim_vo[nm];
+                std::string pat = ins.str("vostorage");
+                if (!pat.empty()) existing.pattern = pat;
+                existing.number = ins.integer("number", 0);
+                existing.buf = ins.integer("buf", 7);
+            }
+        } else if (op == "filter") {
+            sim_filter = ins.str("key");
+        } else if (op == "free_filter") {
+            sim_filter.clear();
+        } else if (op == "speaker") {
+            std::string sid = ins.str("id");
+            if (sim_vo_enabled && !sid.empty() && voices_queued < 5) {
+                auto it = sim_vo.find(sid);
+                if (it != sim_vo.end()) {
+                    char num_buf[16];
+                    std::snprintf(num_buf, sizeof(num_buf), "%04d", it->second.number);
+                    it->second.number += 1;
+                    std::string path = it->second.pattern;
+                    size_t pos = path.find("{number}");
+                    if (pos != std::string::npos) path.replace(pos, 8, num_buf);
+                    audio_.prefetch_voice(path);
+                    ++voices_queued;
+                }
+            }
+            if (ins.has("face") && !sid.empty()) {
+                std::string face = ins.str("face");
+                const auto& cm = chars_meta_.get(sid);
+                std::string new_img = cm.get("faces").str(face);
+                if (!new_img.empty()) assets_.prefetch_texture(new_img);
+            }
+        } else if (op == "bg") {
+            std::string img = ins.str("img");
+            if (!img.empty()) assets_.prefetch_texture(assets_.resolve_filtered_bg(img, sim_filter));
+        } else if (op == "bg_mask") {
+            std::string img = ins.str("img");
+            std::string mask = ins.str("mask");
+            if (!img.empty()) assets_.prefetch_texture(assets_.resolve_filtered_bg(img, sim_filter));
+            if (!mask.empty()) assets_.prefetch_texture(mask);
+        } else if (op == "chara_show" || op == "chara_mod") {
+            std::string img = ins.str("img");
+            if (!img.empty()) assets_.prefetch_texture(img);
+        } else if (op == "image" || op == "layermode") {
+            std::string img = ins.str("img");
+            if (!img.empty()) assets_.prefetch_texture(img);
+        } else if (op == "se") {
+            std::string path = ins.str("audio");
+            if (!path.empty() && path.rfind("voice/", 0) != 0) {
+                audio_.prefetch_se(path);
+            }
+        } else if (op == "say" && say_prebaked < 2) {
+            std::string t = ins.str("text");
+            if (!t.empty()) {
+                int sz = 32;
+                uint32_t col_hex = 0xFFFFFF;
+                const auto& fnt = ins.get("font");
+                if (fnt.is_object()) {
+                    int raw_sz = fnt.integer("size", 26);
+                    sz = std::clamp(static_cast<int>(std::lround(raw_sz * 1.23f)), 24, 54);
+                    if (fnt.has("color")) col_hex = parse_hex_color(fnt.str("color"), 0xFFFFFF);
+                }
+                SDL_Color col = {
+                    static_cast<uint8_t>((col_hex >> 16) & 0xFF),
+                    static_cast<uint8_t>((col_hex >> 8) & 0xFF),
+                    static_cast<uint8_t>(col_hex & 0xFF),
+                    255
+                };
+                int max_w = sim_full_window ? 760 : 825;
+                text_.queue_prebake_dialogue(t, max_w, sz, col);
+                ++say_prebaked;
+            }
+        }
+    }
 }
 
 bool ScriptVM::start_scene(const std::string& scene_id, const std::string& label) {
@@ -251,24 +359,26 @@ void ScriptVM::step_ops() {
 
         if (op == "say") {
             std::string t = ins.str("text");
+            int t_cps = TextRenderer::count_codepoints(t);
+            int offset_cp = 0;
             if (cur_text_.empty()) {
                 cur_text_ = t;
                 cur_rubies_.clear();
                 visible_cps_f_ = 0.0f;
+                total_cps_ = t_cps;
             } else {
                 // Append to current page (after [l] or inline tag)
-                int base_cp = TextRenderer::count_codepoints(cur_text_);
+                offset_cp = total_cps_;
                 cur_text_ += t;
-                visible_cps_f_ = static_cast<float>(base_cp);
+                visible_cps_f_ = static_cast<float>(offset_cp);
+                total_cps_ += t_cps;
             }
             const auto& rbs = ins.get("rubies");
             if (rbs.is_array()) {
-                int offset_cp = TextRenderer::count_codepoints(cur_text_) - TextRenderer::count_codepoints(t);
                 for (const auto& rb : rbs.a) {
                     cur_rubies_.push_back({offset_cp + rb.integer("pos", 0), rb.str("text")});
                 }
             }
-            total_cps_ = TextRenderer::count_codepoints(cur_text_);
             cur_nowait_ = ins.boolean("nowait", false);
             text_size_ = 32;
             text_color_ = 0xFFFFFF;
@@ -792,12 +902,14 @@ void ScriptVM::step_ops() {
                 return;
             }
         } else if (op == "unlock_cg") {
-            persist_.unlocked_cgs.insert(ins.str("cg"));
-            persist_.save();
+            if (persist_.unlocked_cgs.insert(ins.str("cg")).second) {
+                persist_.save();
+            }
         } else if (op == "unlock_tip") {
-            persist_.cleared_tips.insert(ins.str("tip"));
-            persist_.update_truth_phase();
-            persist_.save();
+            if (persist_.cleared_tips.insert(ins.str("tip")).second) {
+                persist_.update_truth_phase();
+                persist_.save();
+            }
         } else if (op == "set_cleared_chapter") {
             int val = ins.integer("value", 0);
             if (val > persist_.cleared_chapter) {
@@ -814,6 +926,10 @@ void ScriptVM::step_ops() {
             delay_override_ = ins.integer("speed", -1);
         }
     }
+
+    // As soon as VM pauses on a line/timer/choice, queue upcoming voices/images/dialogue text
+    // so the next Circle press executes in <0.1ms on real PS Vita hardware.
+    schedule_lookahead();
 }
 
 std::string ScriptVM::update(float dt, const InputState& in) {

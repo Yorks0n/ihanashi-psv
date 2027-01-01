@@ -124,19 +124,26 @@ bool PakArchive::open(const std::string& pak_path) {
     }
 
     pak_path_ = pak_path;
+    std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
+    if (!io_mtx_) io_mtx_ = SDL_CreateMutex();
     fp_ = f;
     std::printf("[Pak] Opened %s (%u entries)\n", pak_path.c_str(), static_cast<unsigned>(entries_.size()));
     return true;
 }
 
 void PakArchive::close() {
-    std::lock_guard<std::mutex> lk(io_mtx_);
+    if (io_mtx_) SDL_LockMutex(io_mtx_);
     if (fp_) {
         std::fclose(fp_);
         fp_ = nullptr;
     }
     entries_.clear();
     pak_path_.clear();
+    if (io_mtx_) {
+        SDL_UnlockMutex(io_mtx_);
+        SDL_DestroyMutex(io_mtx_);
+        io_mtx_ = nullptr;
+    }
 }
 
 bool PakArchive::has(const std::string& rel_path) const {
@@ -146,12 +153,38 @@ bool PakArchive::has(const std::string& rel_path) const {
 bool PakArchive::read_bytes(const std::string& rel_path, std::vector<uint8_t>& out) {
     auto it = entries_.find(rel_path);
     if (it == entries_.end() || !fp_) return false;
-    std::lock_guard<std::mutex> lk(io_mtx_);
-    if (!fp_) return false;
+    if (io_mtx_) SDL_LockMutex(io_mtx_);
+    bool ok = false;
+    if (fp_) {
+        out.resize(static_cast<size_t>(it->second.size));
+        if (it->second.size == 0) {
+            ok = true;
+        } else if (std::fseek(fp_, static_cast<long>(it->second.offset), SEEK_SET) == 0) {
+            size_t got = std::fread(out.data(), 1, out.size(), fp_);
+            ok = (got == out.size());
+        }
+    }
+    if (io_mtx_) SDL_UnlockMutex(io_mtx_);
+    return ok;
+}
+
+std::FILE* PakArchive::open_raw_fp() const {
+    if (pak_path_.empty()) return nullptr;
+    std::FILE* f = std::fopen(pak_path_.c_str(), "rb");
+    if (f) {
+        std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
+    }
+    return f;
+}
+
+bool PakArchive::read_bytes_with_fp(std::FILE* f, const std::string& rel_path, std::vector<uint8_t>& out) const {
+    if (!f) return false;
+    auto it = entries_.find(rel_path);
+    if (it == entries_.end()) return false;
     out.resize(static_cast<size_t>(it->second.size));
     if (it->second.size == 0) return true;
-    if (std::fseek(fp_, static_cast<long>(it->second.offset), SEEK_SET) != 0) return false;
-    size_t got = std::fread(out.data(), 1, out.size(), fp_);
+    if (std::fseek(f, static_cast<long>(it->second.offset), SEEK_SET) != 0) return false;
+    size_t got = std::fread(out.data(), 1, out.size(), f);
     return got == out.size();
 }
 
@@ -160,6 +193,7 @@ SDL_RWops* PakArchive::open_rw(const std::string& rel_path) const {
     if (it != entries_.end() && !pak_path_.empty()) {
         std::FILE* f = std::fopen(pak_path_.c_str(), "rb");
         if (!f) return nullptr;
+        std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
         if (std::fseek(f, static_cast<long>(it->second.offset), SEEK_SET) != 0) {
             std::fclose(f);
             return nullptr;

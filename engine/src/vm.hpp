@@ -155,6 +155,7 @@ public:
 private:
     bool load_scene_json(const std::string& scene_id);
     void step_ops();
+    void schedule_lookahead();
     bool eval_condition(const std::string& exp) const;
     void layout_characters();
     void push_backlog(const std::string& speaker, const std::string& text, const std::string& voice);
@@ -180,6 +181,7 @@ private:
     minijson::Value scene_doc_;
     std::unordered_map<std::string, int> labels_;
     int pc_ = 0;
+    int last_lookahead_pc_ = -1;
     std::string pending_event_;
 
     // Variables & voice state

@@ -594,6 +594,14 @@ void GameApp::update_truth(const InputState& in) {
 bool GameApp::update(float dt, const InputState& in) {
     if (toast_timer_ > 0.0f) toast_timer_ = std::max(0.0f, toast_timer_ - dt);
 
+    // Pump background async audio decode completions, idle VRAM texture uploads,
+    // and pre-baked next-line dialogue textures (all <1ms budget per frame).
+    audio_.update();
+    if (screen_ == AppScreen::InGame) {
+        assets_.pump_uploads(1);
+        text_.pump_prebake(1);
+    }
+
     switch (screen_) {
         case AppScreen::SplashLogo:
             update_splash(dt, in);
