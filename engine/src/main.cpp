@@ -163,6 +163,10 @@ int main(int argc, char* argv[]) {
                     case SDLK_RIGHT: input.right = true; break;
                     default: break;
                 }
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                input.touch_down = true;
+                input.touch_x = ev.button.x / SCALE_X;
+                input.touch_y = ev.button.y / SCALE_Y;
             } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
                 input.touch_up = true;
                 input.touch_x = ev.button.x / SCALE_X;

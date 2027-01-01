@@ -23,6 +23,7 @@ public:
     void set_bgm_volume_override(int vol_percent);
 
     void play_se(const std::string& rel_path, int buf = 0, bool loop = false, int fade_ms = 0, int vol_override = -1);
+    void preload_pinned_se(const std::string& rel_path);
     void play_voice(const std::string& rel_path, int buf = 7);
     void stop_se(int buf = -1);
     void fade_out_se(int buf, int fade_ms);
@@ -54,6 +55,7 @@ private:
     };
     std::list<ChunkNode> chunk_lru_;
     std::unordered_map<std::string, std::list<ChunkNode>::iterator> chunk_idx_;
+    std::unordered_map<std::string, Mix_Chunk*> pinned_chunks_;
 };
 
 } // namespace ihanashi

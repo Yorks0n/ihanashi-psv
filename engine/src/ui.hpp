@@ -122,9 +122,17 @@ private:
     int extra_sel_ = 0;
 
     // Save/Load
+    struct SlotSummaryCache {
+        bool exists = false;
+        std::string scene;
+        std::string text;
+        std::string timestamp;
+    };
+    void refresh_saveload_cache();
     bool saveload_is_save_ = false;
     int saveload_page_ = 0; // 0..4 (10 slots per page)
     int saveload_sel_ = 0;  // 0..9
+    SlotSummaryCache slot_cache_[10];
     std::string toast_msg_;
     float toast_timer_ = 0.0f;
 

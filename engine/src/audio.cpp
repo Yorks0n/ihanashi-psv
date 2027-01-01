@@ -21,7 +21,7 @@ bool AudioManager::init(const SystemSettings& settings) {
     if ((Mix_Init(flags) & flags) != flags) {
         std::printf("[Audio] Mix_Init warning: %s\n", Mix_GetError());
     }
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
+    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 1024) < 0) {
         std::printf("[Audio] Mix_OpenAudio failed: %s\n", Mix_GetError());
         return false;
     }
@@ -43,6 +43,10 @@ void AudioManager::shutdown() {
     }
     chunk_lru_.clear();
     chunk_idx_.clear();
+    for (auto& kv : pinned_chunks_) {
+        if (kv.second) Mix_FreeChunk(kv.second);
+    }
+    pinned_chunks_.clear();
     if (bgm_) {
         Mix_FreeMusic(bgm_);
         bgm_ = nullptr;
@@ -121,7 +125,29 @@ void AudioManager::set_bgm_volume_override(int vol_percent) {
     }
 }
 
+void AudioManager::preload_pinned_se(const std::string& rel_path) {
+    if (!initialized_ || rel_path.empty() || pinned_chunks_.count(rel_path)) return;
+    Mix_Chunk* chunk = nullptr;
+    if (global_pak().is_open()) {
+        std::vector<uint8_t> buf;
+        if (global_pak().read_bytes(rel_path, buf) && !buf.empty()) {
+            SDL_RWops* rw = SDL_RWFromConstMem(buf.data(), static_cast<int>(buf.size()));
+            if (rw) chunk = Mix_LoadWAV_RW(rw, 1);
+        }
+    }
+    if (!chunk) {
+        chunk = Mix_LoadWAV(asset_path(rel_path).c_str());
+    }
+    if (chunk) {
+        pinned_chunks_[rel_path] = chunk;
+    }
+}
+
 Mix_Chunk* AudioManager::get_chunk(const std::string& rel_path) {
+    auto pit = pinned_chunks_.find(rel_path);
+    if (pit != pinned_chunks_.end()) {
+        return pit->second;
+    }
     auto it = chunk_idx_.find(rel_path);
     if (it != chunk_idx_.end()) {
         chunk_lru_.splice(chunk_lru_.begin(), chunk_lru_, it->second);

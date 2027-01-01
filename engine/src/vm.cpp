@@ -270,11 +270,12 @@ void ScriptVM::step_ops() {
             }
             total_cps_ = TextRenderer::count_codepoints(cur_text_);
             cur_nowait_ = ins.boolean("nowait", false);
-            text_size_ = 26;
+            text_size_ = 32;
             text_color_ = 0xFFFFFF;
             const auto& fnt = ins.get("font");
             if (fnt.is_object()) {
-                text_size_ = fnt.integer("size", 26);
+                int raw_sz = fnt.integer("size", 26);
+                text_size_ = std::clamp(static_cast<int>(std::lround(raw_sz * 1.23f)), 24, 54);
                 if (fnt.has("color")) text_color_ = parse_hex_color(fnt.str("color"), 0xFFFFFF);
             }
 
@@ -924,9 +925,9 @@ std::string ScriptVM::update(float dt, const InputState& in) {
     }
     if (loop_quake_) loop_quake_t_ += dt;
 
-    // Input advance check
-    bool advance = (!ui_hidden_ && !is_stop_locked_) && (in.confirm || in.touch_up);
-    if (ui_hidden_ && (in.confirm || in.cancel || in.touch_up)) {
+    // Input advance check (instant touch_down response for crisp PSV touchscreen feel)
+    bool advance = (!ui_hidden_ && !is_stop_locked_) && (in.confirm || in.touch_down);
+    if (ui_hidden_ && (in.confirm || in.cancel || in.touch_down)) {
         ui_hidden_ = false;
         return "";
     }
@@ -1012,9 +1013,9 @@ std::string ScriptVM::update(float dt, const InputState& in) {
                     choice_sel_ = (choice_sel_ + 1) % static_cast<int>(choices_.size());
                     audio_.play_se(choices_[choice_sel_].enterse, 1);
                 }
-                // Touch hit-test on choice buttons
+                // Touch hit-test on choice buttons (instant touch_down response)
                 int chosen = -1;
-                if (in.touch_up) {
+                if (in.touch_down) {
                     for (int i = 0; i < static_cast<int>(choices_.size()); ++i) {
                         const auto& c = choices_[i];
                         if (in.touch_x >= c.x && in.touch_x <= c.x + std::max(c.w, 460.0f) &&
@@ -1241,14 +1242,14 @@ void ScriptVM::render_message_box() {
         TexInfo nbg = assets_.get_texture("ui/image/window_name_bg.png");
         if (nbg.tex) {
             SDL_SetTextureAlphaMod(nbg.tex, frame_a);
-            SDL_Rect dst = {sx(220), sy(496), sw(static_cast<float>(nbg.logical_w)), sh(static_cast<float>(nbg.logical_h))};
+            SDL_Rect dst = {sx(210), sy(492), sw(static_cast<float>(nbg.logical_w)), sh(static_cast<float>(nbg.logical_h))};
             SDL_RenderCopy(renderer_, nbg.tex, nullptr, &dst);
             SDL_SetTextureAlphaMod(nbg.tex, 255);
         }
-        text_.draw_text(cur_speaker_name_, 255.0f, 501.0f, 22, {255, 255, 255, 255}, true);
+        text_.draw_text(cur_speaker_name_, 240.0f, 495.0f, 26, {255, 255, 255, 255}, true);
     }
 
-    // Dialogue body
+    // Dialogue body (sized for comfortable 5-inch PS Vita readability)
     if (!cur_text_.empty()) {
         SDL_Color col = {
             static_cast<uint8_t>((text_color_ >> 16) & 0xFF),
@@ -1256,10 +1257,10 @@ void ScriptVM::render_message_box() {
             static_cast<uint8_t>(text_color_ & 0xFF),
             255
         };
-        float lx = full_window_ ? 320.0f : 280.0f;
-        float ly = full_window_ ? 40.0f : 542.0f;
-        int max_w = full_window_ ? 660 : 755;
-        text_.draw_dialogue(cur_text_, cur_rubies_, static_cast<int>(visible_cps_f_), lx, ly, max_w, text_size_, 14, col);
+        float lx = full_window_ ? 260.0f : 235.0f;
+        float ly = full_window_ ? 40.0f : 536.0f;
+        int max_w = full_window_ ? 760 : 825;
+        text_.draw_dialogue(cur_text_, cur_rubies_, static_cast<int>(visible_cps_f_), lx, ly, max_w, text_size_, 10, col);
     }
 
     // Mode indicators & original bottom-right mini menu buttons
@@ -1307,7 +1308,7 @@ void ScriptVM::render_choices() {
             SDL_RenderFillRect(renderer_, &dst);
         }
         SDL_Color tc = sel ? SDL_Color{255, 255, 190, 255} : SDL_Color{255, 255, 255, 255};
-        text_.draw_text(c.text, c.x, c.y + 14.0f, 22, tc, true, 1, bw);
+        text_.draw_text(c.text, c.x, c.y + 12.0f, 25, tc, true, 1, bw);
     }
 }
 

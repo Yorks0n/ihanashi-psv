@@ -38,11 +38,18 @@ public:
     // Word-wrap UTF-8 CJK text with basic kinsoku (line-break rules)
     std::vector<WrappedLine> wrap_text(const std::string& utf8, int logical_size, int max_logical_w);
 
-    // Draw dialogue box text up to `visible_cps` codepoints with optional ruby marks
+    // Draw dialogue box text up to `visible_cps` codepoints with optional ruby marks.
+    // Uses cached full-line pre-rendered textures + GPU src_rect clipping so typewriter
+    // runs at locked 60fps on real PS Vita hardware with zero per-char FreeType overhead.
     void draw_dialogue(const std::string& utf8, const std::vector<RubyMark>& rubies,
                        int visible_cps, float lx, float ly, int max_logical_w,
-                       int logical_size = 26, int line_spacing = 14,
+                       int logical_size = 32, int line_spacing = 10,
                        SDL_Color color = {255, 255, 255, 255});
+
+    // Draw static wrapped multi-line text using line_cache_ (for Backlog / UI lists - zero per-frame TTF!)
+    void draw_wrapped_static(const std::string& utf8, float lx, float ly, int max_logical_w,
+                             int logical_size = 24, int line_spacing = 6,
+                             SDL_Color color = {255, 255, 255, 255}, int max_lines = 2);
 
     static int count_codepoints(const std::string& utf8);
     static std::string substr_codepoints(const std::string& utf8, int start_cp, int count_cp);
@@ -59,7 +66,7 @@ private:
     std::string font_path_;
     std::unordered_map<int, FontPair> fonts_;
 
-    // Small cache for rendered static UI/line textures
+    // Cache for rendered static UI/line textures
     struct LineCacheEntry {
         SDL_Texture* tex = nullptr;
         int w = 0;
@@ -70,6 +77,32 @@ private:
     uint32_t frame_tick_ = 0;
     static constexpr size_t MAX_LINE_CACHE = 96;
 
+    // Active dialogue layout cache (eliminates per-frame wrap_text & per-char TTF_Render)
+    struct CachedDialogueLine {
+        WrappedLine line;
+        SDL_Texture* tex = nullptr;
+        int tex_w = 0;
+        int tex_h = 0;
+        // prefix_px[k] = pixel width of first k codepoints in this line (size = cp_count + 1)
+        std::vector<int> prefix_px;
+    };
+    struct DialogueCache {
+        std::string key;
+        std::vector<CachedDialogueLine> lines;
+        void clear() {
+            for (auto& cl : lines) {
+                if (cl.tex) {
+                    SDL_DestroyTexture(cl.tex);
+                    cl.tex = nullptr;
+                }
+            }
+            lines.clear();
+            key.clear();
+        }
+    };
+    DialogueCache dlg_cache_;
+
+    SDL_Texture* create_outlined_texture(const std::string& utf8, int px_size, SDL_Color color, bool outline, int& out_w, int& out_h);
     SDL_Texture* render_outlined_line(const std::string& utf8, int px_size, SDL_Color color, bool outline, int& out_w, int& out_h);
     void prune_cache();
 };

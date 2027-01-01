@@ -252,7 +252,7 @@ private:
     std::vector<RubyMark> cur_rubies_;
     int total_cps_ = 0;
     float visible_cps_f_ = 0.0f;
-    int text_size_ = 26;
+    int text_size_ = 32;
     uint32_t text_color_ = 0xFFFFFF;
     bool cur_nowait_ = false;
     int delay_override_ = -1;

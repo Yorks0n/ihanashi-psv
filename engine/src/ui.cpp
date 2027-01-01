@@ -10,7 +10,8 @@ namespace ihanashi {
 namespace {
 
 bool hit_rect(const InputState& in, float x, float y, float w, float h) {
-    return in.touch_up && in.touch_x >= x && in.touch_x <= x + w && in.touch_y >= y && in.touch_y <= y + h;
+    // Respond immediately on touch_down for snappy PSV touchscreen latency
+    return in.touch_down && in.touch_x >= x && in.touch_x <= x + w && in.touch_y >= y && in.touch_y <= y + h;
 }
 
 } // namespace
@@ -24,6 +25,10 @@ bool GameApp::init() {
     std::srand(static_cast<unsigned>(std::time(nullptr)));
     persist_.load();
     audio_.apply_settings(persist_.settings);
+    // Pin frequent UI SFX in RAM so menu/button presses have zero decode latency on PSV
+    audio_.preload_pinned_se("se/button_on.ogg");
+    audio_.preload_pinned_se("se/ketteibutton33.ogg");
+    audio_.preload_pinned_se("se/Kick05.ogg");
     vm_.init();
 
     // Load CG list
@@ -184,13 +189,24 @@ void GameApp::handle_vm_event(const std::string& ev) {
     }
 }
 
+void GameApp::refresh_saveload_cache() {
+    for (int i = 0; i < 10; ++i) {
+        int slot = saveload_page_ * 10 + i;
+        auto& c = slot_cache_[i];
+        c.scene.clear();
+        c.text.clear();
+        c.timestamp.clear();
+        c.exists = ScriptVM::read_slot_summary(slot, c.scene, c.text, c.timestamp);
+    }
+}
+
 void GameApp::update_splash(float dt, const InputState& in) {
     splash_t_ += dt;
     if (!splash_voiced_ && splash_t_ >= 0.2f) {
         splash_voiced_ = true;
         audio_.play_se("voice/riru/riru1278.ogg", 2);
     }
-    if (splash_t_ >= 3.2f || in.confirm || in.cancel || in.start || in.touch_up) {
+    if (splash_t_ >= 3.2f || in.confirm || in.cancel || in.start || in.touch_down) {
         enter_title(true);
     }
 }
@@ -222,6 +238,7 @@ void GameApp::update_title(const InputState& in) {
             case 1:
                 saveload_is_save_ = false;
                 return_screen_ = AppScreen::Title;
+                refresh_saveload_cache();
                 screen_ = AppScreen::SaveLoad;
                 break;
             case 2:
@@ -306,11 +323,13 @@ void GameApp::update_pause_menu(const InputState& in) {
             case 1:
                 saveload_is_save_ = true;
                 return_screen_ = AppScreen::PauseMenu;
+                refresh_saveload_cache();
                 screen_ = AppScreen::SaveLoad;
                 break;
             case 2:
                 saveload_is_save_ = false;
                 return_screen_ = AppScreen::PauseMenu;
+                refresh_saveload_cache();
                 screen_ = AppScreen::SaveLoad;
                 break;
             case 3:
@@ -333,9 +352,11 @@ void GameApp::update_pause_menu(const InputState& in) {
 void GameApp::update_saveload(const InputState& in) {
     if (in.l_trig) {
         saveload_page_ = (saveload_page_ + 4) % 5;
+        refresh_saveload_cache();
         audio_.play_se("se/button_on.ogg", 1);
     } else if (in.r_trig) {
         saveload_page_ = (saveload_page_ + 1) % 5;
+        refresh_saveload_cache();
         audio_.play_se("se/button_on.ogg", 1);
     }
     if (in.up) { saveload_sel_ = (saveload_sel_ + 9) % 10; audio_.play_se("se/button_on.ogg", 1); }
@@ -366,6 +387,7 @@ void GameApp::update_saveload(const InputState& in) {
         int slot = saveload_page_ * 10 + act;
         if (saveload_is_save_) {
             if (vm_.save_slot(slot)) {
+                refresh_saveload_cache();
                 audio_.play_se("se/ketteibutton33.ogg", 1);
                 toast_msg_ = "已保存到存档位 #" + std::to_string(slot + 1);
                 toast_timer_ = 1.8f;
@@ -470,7 +492,7 @@ void GameApp::update_extra(const InputState& in) {
 
 void GameApp::update_cg(const InputState& in) {
     if (cg_fullscreen_) {
-        if (in.confirm || in.touch_up) {
+        if (in.confirm || in.touch_down) {
             const auto& item = cg_items_[cg_sel_];
             cg_variant_idx_++;
             if (cg_variant_idx_ >= static_cast<int>(item.graphics.size())) {
@@ -583,8 +605,8 @@ bool GameApp::update(float dt, const InputState& in) {
             update_chapter_select(in);
             break;
         case AppScreen::InGame: {
-            // Touch shortcuts on the original bottom-right mini buttons
-            if (!vm_.ui_hidden() && in.touch_up && in.touch_y >= 675.0f) {
+            // Touch shortcuts on the original bottom-right mini buttons (instant touch_down response)
+            if (!vm_.ui_hidden() && in.touch_down && in.touch_y >= 670.0f) {
                 if (in.touch_x >= 820.0f && in.touch_x < 945.0f) {
                     backlog_sel_ = std::max(0, static_cast<int>(vm_.backlog().size()) - 1);
                     return_screen_ = AppScreen::InGame;
@@ -598,12 +620,14 @@ bool GameApp::update(float dt, const InputState& in) {
                 } else if (in.touch_x >= 1025.0f && in.touch_x < 1100.0f) {
                     saveload_is_save_ = true;
                     return_screen_ = AppScreen::InGame;
+                    refresh_saveload_cache();
                     screen_ = AppScreen::SaveLoad;
                     audio_.play_se("se/ketteibutton33.ogg", 1);
                     break;
                 } else if (in.touch_x >= 1100.0f && in.touch_x < 1185.0f) {
                     saveload_is_save_ = false;
                     return_screen_ = AppScreen::InGame;
+                    refresh_saveload_cache();
                     screen_ = AppScreen::SaveLoad;
                     audio_.play_se("se/ketteibutton33.ogg", 1);
                     break;
@@ -653,19 +677,19 @@ bool GameApp::update(float dt, const InputState& in) {
             update_truth(in);
             break;
         case AppScreen::Credit:
-            if (in.confirm || in.cancel || in.touch_up) {
+            if (in.confirm || in.cancel || in.touch_down) {
                 audio_.play_se("se/Kick05.ogg", 1);
                 screen_ = AppScreen::ExtraMenu;
             }
             break;
         case AppScreen::ChapterUnlockBanner:
             banner_t_ += dt;
-            if (banner_t_ >= 0.8f && (in.confirm || in.cancel || in.touch_up)) {
+            if (banner_t_ >= 0.8f && (in.confirm || in.cancel || in.touch_down)) {
                 enter_title(true);
             }
             break;
         case AppScreen::DemoNotice:
-            if (in.confirm || in.cancel || in.touch_up) {
+            if (in.confirm || in.cancel || in.touch_down) {
                 enter_title(false);
             }
             break;
@@ -805,13 +829,12 @@ void GameApp::render_saveload() {
         SDL_SetRenderDrawColor(renderer_, 255, 255, 255, sel ? 255 : 100);
         SDL_RenderDrawRect(renderer_, &box);
 
-        std::string sc, txt, ts;
-        bool exists = ScriptVM::read_slot_summary(slot, sc, txt, ts);
-        std::string title_line = "No." + std::to_string(slot + 1) + (exists ? ("  [" + ts + "]  " + sc) : "  --- 空白存档 ---");
-        text_.draw_text(title_line, x + 16, y + 10, 18, sel ? SDL_Color{255, 250, 180, 255} : SDL_Color{200, 225, 255, 255}, true);
-        if (exists && !txt.empty()) {
-            std::string snippet = TextRenderer::substr_codepoints(txt, 0, 24);
-            text_.draw_text(snippet, x + 16, y + 46, 20, {255, 255, 255, 255}, true);
+        const auto& sc = slot_cache_[i];
+        std::string title_line = "No." + std::to_string(slot + 1) + (sc.exists ? ("  [" + sc.timestamp + "]  " + sc.scene) : "  --- 空白存档 ---");
+        text_.draw_text(title_line, x + 16, y + 10, 20, sel ? SDL_Color{255, 250, 180, 255} : SDL_Color{200, 225, 255, 255}, true);
+        if (sc.exists && !sc.text.empty()) {
+            std::string snippet = TextRenderer::substr_codepoints(sc.text, 0, 22);
+            text_.draw_text(snippet, x + 16, y + 46, 22, {255, 255, 255, 255}, true);
         }
     }
     text_.draw_text("[○]执行  [×]返回", 960, 676, 18, {230, 240, 255, 220}, true);
@@ -884,8 +907,8 @@ void GameApp::render_backlog() {
         }
         std::string sp = log[i].speaker.empty() ? "旁白" : log[i].speaker;
         if (!log[i].voice.empty()) sp += "  [语音♪]";
-        text_.draw_text(sp, 100, y + 8, 18, {160, 220, 255, 255}, true);
-        text_.draw_dialogue(log[i].text, {}, 999, 100, y + 36, 1060, 20, 6);
+        text_.draw_text(sp, 100, y + 6, 22, {160, 220, 255, 255}, true);
+        text_.draw_wrapped_static(log[i].text, 100, y + 36, 1080, 24, 6, {255, 255, 255, 255}, 2);
         y += 100.0f;
     }
 }
